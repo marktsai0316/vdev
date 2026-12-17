@@ -14,7 +14,8 @@ static HANDLE g_stop;
 /* Stage codes reported as SCM ServiceSpecificExitCode. */
 enum { S_OPEN = 10, S_QUERY = 11, S_VALUE = 12, S_UNKNOWN = 13,
        S_INPUT = 14, S_OUTPUT = 15, S_STOP_EVENT = 16, S_SIM_READ = 17, S_SIM_RO_HANDLE = 18,
-       S_SIM_WRITE = 19, S_SIM_INVALID = 20, S_SIM_RESTORE = 21 };
+       S_SIM_WRITE = 19, S_SIM_INVALID = 20, S_SIM_RESTORE = 21,
+       S_DEBUG80 = 22 };
 
 /* 使用介面 GUID 查找唯一的現有裝置，再以呼叫端要求的權限開啟。 */
 static HANDLE open_vdev(DWORD desired, DWORD *error)
@@ -135,6 +136,14 @@ static DWORD validate_authorized(void)
                              1, &count, NULL) ||
              GetLastError() != ERROR_INSUFFICIENT_BUFFER) stage = S_OUTPUT;
     if (stage == 0) stage = validate_simulated(h);
+#if defined(VDEV_QEMU_PORT80)
+    /* 拒絕有參數的請求，然後只發出一次固定的 VM 測試寫入。 */
+    if (stage == 0 &&
+        (DeviceIoControl(h, VDEV_IOCTL_DEBUG80, &extra, sizeof(extra), NULL, 0, &count, NULL) ||
+         GetLastError() != ERROR_INVALID_PARAMETER ||
+         !DeviceIoControl(h, VDEV_IOCTL_DEBUG80, NULL, 0, NULL, 0, &count, NULL) ||
+         count != 0)) stage = S_DEBUG80;
+#endif
     CloseHandle(h);
     return stage;
 }
