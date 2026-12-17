@@ -1,11 +1,13 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][ValidateSet('Service','Denied')][string]$Phase,
     [Parameter(Mandatory=$true)][string]$ReaderExe
 )
+# 可分開執行服務正向驗證或直接開啟的拒絕驗證。
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path -LiteralPath $ReaderExe).ProviderPath
 # Do not mistake the older GTMP-only service reaching Running for success.
+# 先確認執行檔是支援模擬讀寫的版本，才計入測試結果。
 $protocol = & $exe --protocol-version
 if ($LASTEXITCODE -ne 0 -or (@($protocol) -join '') -cne 'vdev-vm-sim-2') {
     throw 'ReaderExe is not the VDEV VM simulation build.'
@@ -39,6 +41,7 @@ try {
     $start = Invoke-CimMethod -InputObject $service -MethodName StartService
     if ($start.ReturnValue -ne 0) { throw "SCM refused startup (CIM $($start.ReturnValue))." }
     $started = $true
+    # 等服務完成自我測試並進入 Running，逾時不算通過。
     $deadline = [datetime]::UtcNow.AddSeconds(15)
     do {
         $s = Get-CimInstance Win32_Service -Filter "Name='VdevReader'"

@@ -1,9 +1,10 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$Iasl,
     [Parameter(Mandatory=$true)][string]$Inf2Cat,
     [string]$OutDir
 )
+# 建置 SSDT、驅動套件和使用者模式服務；不安裝或簽章。
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $OutDir) {
@@ -23,6 +24,7 @@ function Invoke-Native([string]$Exe, [string[]]$Argv) {
 }
 
 $inf = Join-Path $root 'driver\vdev.inf'
+# 比對 INF 內的服務 SID 和此 Windows 環境解析出的 VdevReader SID。
 $sid = [regex]::Match((Get-Content -LiteralPath $inf -Raw),'S-1-5-80-(?:\d+-){4}\d+').Value
 $sidReport = & sc.exe showsid VdevReader 2>&1
 if (-not $sid -or $LASTEXITCODE -ne 0 -or
@@ -34,6 +36,7 @@ $bin = Join-Path $OutDir 'service'
 $fw = Join-Path $OutDir 'firmware'
 $obj = Join-Path $OutDir 'obj'
 New-Item -ItemType Directory -Path $pkg,$bin,$fw,$obj | Out-Null
+# 分別產生 AML、SYS、CAT 和服務 EXE；各步驟失敗即停止。
 Invoke-Native $Iasl @('-we','-p',(Join-Path $fw 'vdev'),(Join-Path $root 'firmware\vdev.asl'))
 Invoke-Native $msbuild @((Join-Path $root 'driver\vdev.vcxproj'),'/t:Build',
     '/p:Configuration=Release','/p:Platform=x64',"/p:OutDir=$pkg","/p:IntDir=$obj")

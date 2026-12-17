@@ -1,5 +1,6 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 #Requires -RunAsAdministrator
+# 在已準備好的 Windows 測試 VM 中驗證裝置、服務與標準帳戶拒絕路徑。
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$ReaderExe,
@@ -12,6 +13,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop' -or -not [Environment]::Is64BitProce
 }
 . (Join-Path $PSScriptRoot 'vm-test-result.ps1')
 
+# 透過 SCM API 讀取服務 SID 類型，不依賴本機化的命令輸出。
 function Get-VdevSidType {
     if (-not ('VdevVmScm' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -48,6 +50,7 @@ public static class VdevVmScm {
     return [VdevVmScm]::ReadSidType('VdevReader')
 }
 
+# 測試帳戶只能讀取及執行；僅系統及管理員可修改執行目錄。
 function New-VdevRunDirectory([string]$Path, [Security.Principal.SecurityIdentifier]$UserSid) {
     $acl = [Security.AccessControl.DirectorySecurity]::new()
     $acl.SetAccessRuleProtection($true,$false)
@@ -97,6 +100,7 @@ try {
     if ($dev.Count -ne 1) { throw "Expected one present ACPI\GBT1458, found $($dev.Count)." }
     $checks.device = 'PASS'
 
+    # 核對實際綁定的驅動、已啟動狀態及裝置目前使用的 INF。
     $phase = 'driver'
     $instance = $dev[0].InstanceId
     $bound = (Get-PnpDeviceProperty -InstanceId $instance -KeyName 'DEVPKEY_Device_Service').Data
@@ -122,6 +126,7 @@ try {
     }
     $checks.serviceSid = 'PASS'
 
+    # 由已配置的服務執行正向測試，接著用標準帳戶驗證拒絕。
     $phase = 'authorized'
     & (Join-Path $PSScriptRoot 'test-windows.ps1') -Phase Service -ReaderExe $exe
     $checks.authorized = 'PASS'
@@ -135,11 +140,13 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'vm-denied-worker.ps1') -Destination $worker
     $action = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument (
         '-NoLogo -NoProfile -NonInteractive -File "{0}" -ExpectedSid "{1}"' -f $worker,$user.SID.Value)
+    # 使用 S4U 建立受限、無須提供密碼的標準帳戶測試工作。
     $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$($user.Name)" -LogonType S4U -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds ($TimeoutSec + 10)) `
         -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Settings $settings | Out-Null
     $registered = $true
+    # 只接受這一次排程的結果，避免把舊結果或未啟動誤判成通過。
     $previousRun = (Get-ScheduledTaskInfo -TaskName $task).LastRunTime
     Start-ScheduledTask -TaskName $task
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -162,6 +169,7 @@ catch {
     if ($checks.Contains($phase)) { $checks[$phase] = 'NOT_PASS' }
     $failure = "[$phase] $($_.Exception.Message)"
 }
+    # 結束並移除此輪建立的排程工作，保留執行目錄與結果。
 finally {
     if ($registered) {
         try {

@@ -1,4 +1,5 @@
-# Shared policy: also tested under PowerShell on Linux, without invoking Windows APIs.
+﻿# Shared policy: also tested under PowerShell on Linux, without invoking Windows APIs.
+# 分開回報權限拒絕、裝置開啟異常與工作未完成。
 function Get-VdevProbeOutcome {
     param([long]$TaskResult)
     switch ($TaskResult) {
@@ -11,6 +12,7 @@ function Get-VdevProbeOutcome {
     }
 }
 
+# 測項須全部明確通過，且排程清理成功，才回傳 PASS。
 function Get-VdevResultVerdict {
     param([System.Collections.IDictionary]$Checks, [bool]$CleanupOk)
     $required = @('device','driver','serviceSid','authorized','standardUserDenied')
@@ -23,6 +25,7 @@ function Get-VdevResultVerdict {
     return 'PASS'
 }
 
+# 只接受一條 Security 設定，且權限與指定服務 SID 精確相符。
 function Test-VdevInfAcl {
     param([string]$InfText, [string]$ServiceSid)
     if ($ServiceSid -notmatch '^S-1-5-80-(?:[0-9]+-){4}[0-9]+$') { return $false }
