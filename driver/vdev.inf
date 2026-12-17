@@ -1,0 +1,57 @@
+[Version]
+Signature="$Windows NT$"
+Class=System
+ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+CatalogFile=vdev.cat
+DriverVer=12/16/2026,0.1.0.0
+PnpLockdown=1
+
+[Manufacturer]
+%Provider%=Models,NTamd64.10.0...22000
+
+[Models.NTamd64.10.0...22000]
+%DeviceDesc%=Vdev_Install, ACPI\GBT1458
+
+[Vdev_Install.NT]
+CopyFiles=DriverCopy
+
+[Vdev_Install.NT.HW]
+AddReg=VdevSecurity
+
+[VdevSecurity]
+HKR,,Security,0x00000000,"D:P(A;;GR;;;S-1-5-80-4007385617-818084031-558241194-669154211-683232398)"
+HKR,,DeviceCharacteristics,0x00010001,0x00000100
+
+[Vdev_Install.NT.Services]
+AddService=Vdev,0x00000002,Vdev_Service
+
+[Vdev_Service]
+DisplayName=%DeviceDesc%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\vdev.sys
+
+[Vdev_Install.NT.Wdf]
+KmdfService=Vdev,Vdev_Kmdf
+
+[Vdev_Kmdf]
+KmdfLibraryVersion=1.33
+
+[DestinationDirs]
+DriverCopy=13
+
+[DriverCopy]
+vdev.sys
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[SourceDisksFiles]
+vdev.sys=1
+
+[Strings]
+Provider="VDEV Lab"
+DeviceDesc="VDEV ACPI Test Device"
+DiskName="VDEV test driver"
