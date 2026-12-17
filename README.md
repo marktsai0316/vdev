@@ -200,13 +200,16 @@ msbuild .\driver\vdev.vcxproj /t:Build /p:Configuration=Release /p:Platform=x64 
 |---|---|---|
 | `VdevQemuIoSim`：`VDEV_IOCTL_IO_SIM_READ` | 2-byte 小端序埠索引 | 1-byte 模擬值 |
 | `VdevQemuIoSim`：`VDEV_IOCTL_IO_SIM_WRITE` | 2-byte 小端序埠索引 + 1-byte 值 | 無 |
-| `VdevQemuMemSim`：`VDEV_IOCTL_MEM_SIM_READ` | 4-byte 小端序 offset + 4-byte 小端序讀取長度 | 恰好指定長度，1–256 bytes |
-| `VdevQemuMemSim`：`VDEV_IOCTL_MEM_SIM_WRITE` | 4-byte 小端序 offset + 4-byte 小端序資料長度 + 1–256 bytes 資料 | 無，須具寫入權限 |
+| `VdevQemuMemSim`：`VDEV_IOCTL_MEM_SIM_READ` | 8-byte 小端序 offset + 4-byte 小端序讀取長度 | 恰好指定長度，1–256 bytes |
+| `VdevQemuMemSim`：`VDEV_IOCTL_MEM_SIM_WRITE` | 8-byte 小端序 offset + 4-byte 小端序資料長度 + 1–256 bytes 資料 | 無，須具寫入權限 |
 
 模擬埠 `0x0000–0xFFFF` 各自有一個 RAM 位元組，初值皆為零；同一裝置內，
 模擬 `0x80` 與真實 I/O 路徑完全獨立。模擬記憶體每裝置 4 KiB，
 內容只包含驅動初始化的測試資料，offset 從零起算；跨界或輸出長度不符就拒絕。
 沒有實體位址、任意 MMIO 或任何存取控制變更；寫入只改模擬區。
+READ／WRITE 的標頭都是 12 bytes：byte 0–7 為 offset，byte 8–11 為 length；
+WRITE payload 從 byte 12 開始。IOCTL 編號不變，但舊 8-byte 標頭不再支援，
+請用同一新版重建驅動與呼叫端。
 
 硬體 I/O 白名單只有原本的 QEMU Port 80 專用 IOCTL：已分配的 `0x80`、
 固定 1-byte 寫入 `0xD7`，無參數、無硬體讀回。僅啟用任一或兩項 RAM 模擬
