@@ -28,21 +28,30 @@ int main(void)
     }
     assert(!vdev_parse_result(NULL,20,sig,0,&value));
     assert(!vdev_parse_result(good,20,sig,0,NULL));
-    /* 檢查 WMBB V1 封裝的實際位元組，以及回傳整數 0 和非整數拒絕。 */
-    const VDEV_WMBB_INPUT in = vdev_wmbb_input(sig, 0);
+    /* 比對 WDK V1 的三個參數，第三個必須是 Buffer 而不是 Integer。 */
+    const VDEV_WMBB_INPUT in = vdev_wmbb_input(sig, 0, 2);
     const unsigned char expected[] = {
         0x44,0x43,0x42,0x41, 'W','M','B','B', 24,0,0,0, 3,0,0,0,
-        0,0,4,0,1,0,0,0, 0,0,4,0,2,0,0,0, 0,0,4,0,3,0,0,0
+        0,0,4,0,0,0,0,0, 0,0,4,0,1,0,0,0, 2,0,4,0,0x11,0x22,0x33,0x44
     };
+    const unsigned char echo[20] = {
+        0x44,0x43,0x42,0x41, 20,0,0,0, 1,0,0,0, 2,0,4,0, 0x11,0x22,0x33,0x44
+    };
+    unsigned char padded[21] = {0};
     assert(offsetof(VDEV_WMBB_INPUT, Args) == 16);
     assert(sizeof(in) == sizeof(expected) && memcmp(&in,expected,sizeof(in)) == 0);
-    memcpy(bad,good,sizeof(bad));
-    bad[16] = 0;
-    assert(vdev_parse_result(bad,sizeof(bad),sig,0,&value) && value == 0);
-    bad[12] = 1;
-    value = 99;
-    assert(!vdev_parse_result(bad,sizeof(bad),sig,0,&value) && value == 99);
-    puts("PASS: WMBB fixed arguments, 24-byte argument area, 40-byte input and strict integer reply");
+    assert(vdev_wmbb_reply_valid(echo,sizeof(echo),sig,2));
+    assert(!vdev_wmbb_reply_valid(NULL,20,sig,2));
+    assert(!vdev_wmbb_reply_valid(good,sizeof(good),sig,2)); /* 舊整數回傳 */
+    for (size_t n=0; n<20; ++n) assert(!vdev_wmbb_reply_valid(echo,n,sig,2));
+    memcpy(padded,echo,sizeof(echo));
+    assert(!vdev_wmbb_reply_valid(padded,sizeof(padded),sig,2));
+    for (size_t i=0; i<sizeof(echo); ++i) {
+        memcpy(bad,echo,sizeof(bad));
+        bad[i] ^= 1;
+        assert(!vdev_wmbb_reply_valid(bad,sizeof(bad),sig,2));
+    }
+    puts("PASS: WMBB Integer/Integer/Buffer request, exact Buffer reply and malformed reply rejection");
     puts("PASS: valid UINT32; rejects truncation, corrupt headers and null arguments");
     return 0;
 }

@@ -32,10 +32,24 @@ if command -v iasl >/dev/null && command -v acpiexec >/dev/null; then
   acpiexec -b 'evaluate \_SB.VDEV.GTMP' "$out/vdev.aml" >"$out/acpiexec.log" 2>&1
   grep -Eq '\[Integer\][[:space:]]*=[[:space:]]*0*2A([[:space:]]|$)' "$out/acpiexec.log"
   echo 'PASS: compiled SSDT and evaluated GTMP=42 using ACPICA'
-  # 新 AML 必須能接收三個參數；舊 AML 或空回傳不能通過。
-  acpiexec -b 'evaluate \_SB.VDEV.WMBB 1 2 3' "$out/vdev.aml" >"$out/wmbb-acpiexec.log" 2>&1
-  grep -Eq '\[Integer\][[:space:]]*=[[:space:]]*0+([[:space:]]|$)' "$out/wmbb-acpiexec.log"
-  echo 'PASS: evaluated WMBB(1, 2, 3)=0 using ACPICA'
+  # 兩組資料證明 ASL 真正回送輸入，而不是寫死測試資料。
+  verify_wmbb() {
+    local name="$1" args="$2" expected="$3"
+    local log="$out/wmbb-$name.log"
+    acpiexec -b "evaluate \_SB.VDEV.WMBB $args" "$out/vdev.aml" >"$log" 2>&1
+    grep -Eq "$expected" "$log"
+  }
+  verify_wmbb echo '0 1 (11 22 33 44)' '\[Buffer\] Length 04 =.*11 22 33 44'
+  verify_wmbb echo-alt '0 1 (AA 00 7E FF)' '\[Buffer\] Length 04 =.*AA 00 7E FF'
+  empty='\[Buffer\] Length 00 ='
+  verify_wmbb bad-instance '1 1 (11 22 33 44)' "$empty"
+  verify_wmbb bad-method '0 2 (11 22 33 44)' "$empty"
+  verify_wmbb bad-instance-type '"0" 1 (11 22 33 44)' "$empty"
+  verify_wmbb bad-method-type '0 "1" (11 22 33 44)' "$empty"
+  verify_wmbb integer '0 1 3' "$empty"
+  verify_wmbb short '0 1 (11 22 33)' "$empty"
+  verify_wmbb long '0 1 (11 22 33 44 55)' "$empty"
+  echo 'PASS: AML echoed both Buffers and returned empty Buffers for seven invalid calls'
 else
   echo 'SKIP: iasl or acpiexec missing' >&2
 fi
