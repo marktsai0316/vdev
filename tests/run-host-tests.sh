@@ -32,6 +32,10 @@ if command -v iasl >/dev/null && command -v acpiexec >/dev/null; then
   acpiexec -b 'evaluate \_SB.VDEV.GTMP' "$out/vdev.aml" >"$out/acpiexec.log" 2>&1
   grep -Eq '\[Integer\][[:space:]]*=[[:space:]]*0*2A([[:space:]]|$)' "$out/acpiexec.log"
   echo 'PASS: compiled SSDT and evaluated GTMP=42 using ACPICA'
+  # 新 AML 必須能接收三個參數；舊 AML 或空回傳不能通過。
+  acpiexec -b 'evaluate \_SB.VDEV.WMBB 1 2 3' "$out/vdev.aml" >"$out/wmbb-acpiexec.log" 2>&1
+  grep -Eq '\[Integer\][[:space:]]*=[[:space:]]*0+([[:space:]]|$)' "$out/wmbb-acpiexec.log"
+  echo 'PASS: evaluated WMBB(1, 2, 3)=0 using ACPICA'
 else
   echo 'SKIP: iasl or acpiexec missing' >&2
 fi
