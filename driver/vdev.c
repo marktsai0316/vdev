@@ -3,10 +3,16 @@
 #include <acpiioct.h>
 #include "../common/protocol.h"
 #include "../common/acpi_result.h"
+#include "../common/sim_register.h"
 
 DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD VdevAdd;
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL VdevIoctl;
+
+typedef struct _VDEV_CONTEXT {
+    UCHAR SimRegister;
+} VDEV_CONTEXT;
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(VDEV_CONTEXT, VdevGetContext)
 
 static const GUID VdevInterface = VDEV_GUID_INIT;
 
@@ -27,13 +33,15 @@ NTSTATUS VdevAdd(WDFDRIVER driver, PWDFDEVICE_INIT init)
     NTSTATUS status;
     WDFDEVICE device;
     WDF_IO_QUEUE_CONFIG queue;
-    WDF_OBJECT_ATTRIBUTES attrs;
+    WDF_OBJECT_ATTRIBUTES attrs, deviceAttrs;
     UNREFERENCED_PARAMETER(driver);
 
     WdfDeviceInitSetCharacteristics(init, FILE_DEVICE_SECURE_OPEN, TRUE);
     WdfDeviceInitSetDeviceType(init, 0x8001);
-    status = WdfDeviceCreate(&init, WDF_NO_OBJECT_ATTRIBUTES, &device);
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&deviceAttrs, VDEV_CONTEXT);
+    status = WdfDeviceCreate(&init, &deviceAttrs, &device);
     if (!NT_SUCCESS(status)) return status;
+    VdevGetContext(device)->SimRegister = VDEV_SIM_RESET;
 
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queue, WdfIoQueueDispatchSequential);
     queue.EvtIoDeviceControl = VdevIoctl;
@@ -42,6 +50,42 @@ NTSTATUS VdevAdd(WDFDRIVER driver, PWDFDEVICE_INIT init)
     status = WdfIoQueueCreate(device, &queue, &attrs, WDF_NO_HANDLE);
     if (!NT_SUCCESS(status)) return status;
     return WdfDeviceCreateDeviceInterface(device, &VdevInterface, NULL);
+}
+
+/* The default queue is sequential: reads and writes of the lab byte are serialized. */
+static VOID VdevSimIoctl(WDFDEVICE device, WDFREQUEST request, size_t out_len,
+                         size_t in_len, ULONG code)
+{
+    VDEV_CONTEXT *ctx = VdevGetContext(device);
+    PVOID buffer;
+    NTSTATUS status;
+    ULONG_PTR transferred = 0;
+
+    if (code == VDEV_IOCTL_SIM_READ) {
+        if (in_len != 0) {
+            WdfRequestComplete(request, STATUS_INVALID_PARAMETER);
+            return;
+        }
+        if (out_len != sizeof(UCHAR)) {
+            WdfRequestComplete(request, out_len == 0 ? STATUS_BUFFER_TOO_SMALL
+                                                     : STATUS_INVALID_PARAMETER);
+            return;
+        }
+        status = WdfRequestRetrieveOutputBuffer(request, sizeof(UCHAR), &buffer, NULL);
+        if (NT_SUCCESS(status)) {
+            *(UCHAR *)buffer = ctx->SimRegister;
+            transferred = sizeof(UCHAR);
+        }
+    } else {
+        if (in_len != sizeof(UCHAR) || out_len != 0) {
+            WdfRequestComplete(request, STATUS_INVALID_PARAMETER);
+            return;
+        }
+        status = WdfRequestRetrieveInputBuffer(request, sizeof(UCHAR), &buffer, NULL);
+        if (NT_SUCCESS(status) && !vdev_sim_write(&ctx->SimRegister, *(const UCHAR *)buffer))
+            status = STATUS_INVALID_PARAMETER;
+    }
+    WdfRequestCompleteWithInformation(request, status, transferred);
 }
 
 VOID VdevIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len,
@@ -56,6 +100,10 @@ VOID VdevIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len,
     ULONG_PTR returned = 0;
     uint32_t reading;
 
+    if (code == VDEV_IOCTL_SIM_READ || code == VDEV_IOCTL_SIM_WRITE) {
+        VdevSimIoctl(WdfIoQueueGetDevice(queue), request, out_len, in_len, code);
+        return;
+    }
     if (code != VDEV_IOCTL_READ) {
         WdfRequestComplete(request, STATUS_INVALID_DEVICE_REQUEST);
         return;

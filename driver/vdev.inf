@@ -4,7 +4,7 @@ Class=System
 ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
 CatalogFile=vdev.cat
-DriverVer=12/16/2026,0.1.0.0
+DriverVer=12/17/2026,0.2.0.0
 PnpLockdown=1
 
 [Manufacturer]
@@ -20,7 +20,7 @@ CopyFiles=DriverCopy
 AddReg=VdevSecurity
 
 [VdevSecurity]
-HKR,,Security,0x00000000,"D:P(A;;GR;;;S-1-5-80-4007385617-818084031-558241194-669154211-683232398)"
+HKR,,Security,0x00000000,"D:P(A;;GR;;;S-1-5-80-4007385617-818084031-558241194-669154211-683232398)(A;;0x00000002;;;S-1-5-80-4007385617-818084031-558241194-669154211-683232398)"
 HKR,,DeviceCharacteristics,0x00010001,0x00000100
 
 [Vdev_Install.NT.Services]
