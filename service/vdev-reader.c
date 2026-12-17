@@ -203,7 +203,7 @@ static DWORD validate_wmbb(HANDLE h)
 {
     BYTE extra = 0;
     DWORD count = 0, result = MAXDWORD;
-    /* 拒絕外部參數與太短的輸出，再核對固定 stub 回傳的整數。 */
+    /* 拒絕外部參數及短輸出；整數 0 是驅動核對 AML Buffer 往返成功的訊號。 */
     if (DeviceIoControl(h, VDEV_IOCTL_WMBB_READ, &extra, sizeof(extra), &result,
                         sizeof(result), &count, NULL) ||
         GetLastError() != ERROR_INVALID_PARAMETER ||
