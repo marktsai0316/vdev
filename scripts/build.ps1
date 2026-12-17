@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$Iasl,
     [Parameter(Mandatory=$true)][string]$Inf2Cat,
-    [string]$OutDir
+    [string]$OutDir,
+    [switch]$EnableQemuPort80
 )
 # 建置 SSDT、驅動套件和使用者模式服務；不安裝或簽章。
 $ErrorActionPreference = 'Stop'
@@ -31,20 +32,30 @@ if (-not $sid -or $LASTEXITCODE -ne 0 -or
     [regex]::Match(($sidReport -join ' '),'S-1-5-80-(?:\d+-){4}\d+').Value -ne $sid) {
     throw 'The INF service SID does not match sc.exe showsid VdevReader.'
 }
+# 明確啟用才同時建置含資源的 SSDT、KMDF 測試路徑與相符的服務。
+$defines = @()
+$driverPort80 = '/p:VdevQemuPort80=false'
+$aslInput = @()
+if ($EnableQemuPort80) {
+    $defines = @('/DVDEV_QEMU_PORT80')
+    $driverPort80 = '/p:VdevQemuPort80=true'
+    $aslInput = @('-D','VDEV_QEMU_PORT80')
+    Write-Warning 'QEMU VM only: this build can issue a fixed Port 80 write. Do not install on hardware.'
+}
 $pkg = Join-Path $OutDir 'driver'
 $bin = Join-Path $OutDir 'service'
 $fw = Join-Path $OutDir 'firmware'
 $obj = Join-Path $OutDir 'obj'
 New-Item -ItemType Directory -Path $pkg,$bin,$fw,$obj | Out-Null
 # 分別產生 AML、SYS、CAT 和服務 EXE；各步驟失敗即停止。
-Invoke-Native $Iasl @('-we','-p',(Join-Path $fw 'vdev'),(Join-Path $root 'firmware\vdev.asl'))
+Invoke-Native $Iasl ($aslInput + @('-we','-p',(Join-Path $fw 'vdev'),(Join-Path $root 'firmware\vdev.asl')))
 Invoke-Native $msbuild @((Join-Path $root 'driver\vdev.vcxproj'),'/t:Build',
-    '/p:Configuration=Release','/p:Platform=x64',"/p:OutDir=$pkg","/p:IntDir=$obj")
+    '/p:Configuration=Release','/p:Platform=x64',$driverPort80,"/p:OutDir=$pkg","/p:IntDir=$obj")
 if (-not (Test-Path -LiteralPath (Join-Path $pkg 'vdev.sys'))) { throw 'Missing vdev.sys.' }
 Copy-Item -LiteralPath $inf -Destination $pkg
 Invoke-Native $Inf2Cat @("/driver:$pkg",'/os:10_CO_X64,10_GE_X64','/uselocaltime')
-Invoke-Native $cl @('/nologo','/W4','/WX','/std:c17','/O2','/MT',
+Invoke-Native $cl ($defines + @('/nologo','/W4','/WX','/std:c17','/O2','/MT',
     ("/Fo:" + (Join-Path $obj 'vdev-reader.obj')),
     ("/Fe:" + (Join-Path $bin 'vdev-reader.exe')),
-    (Join-Path $root 'service\vdev-reader.c'),'/link','advapi32.lib','setupapi.lib')
+    (Join-Path $root 'service\vdev-reader.c'),'/link','advapi32.lib','setupapi.lib'))
 Write-Host "Build outputs (unsigned driver package): $OutDir"
