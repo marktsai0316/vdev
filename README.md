@@ -1,15 +1,17 @@
-# VDEV 0.1.0：Windows ACPI 唯讀驗證
+# VDEV 0.2.0：Windows VM 模擬讀寫
 
 以一個不碰真實硬體的 SSDT 驗證：Windows 11 x64 的指定服務能透過 KMDF 讀取 ACPI 方法，而非授權程式不能直接開啟裝置。Windows 11 21H2／24H2 是 INF 瞄準範圍與本版建置目標，不代表已在這些版本實測。
 
 ```text
 VdevReader（LocalService + 專屬 Service SID）
-   → PnP 裝置介面 ACL → KMDF 唯讀 IOCTL（無輸入、回傳 uint32）
-   → ACPI.sys：IOCTL_ACPI_EVAL_METHOD → \_SB.VDEV.GTMP() → 42
+   → PnP 裝置介面 ACL → KMDF
+     ├─ GTMP 唯讀：ACPI.sys → \_SB.VDEV.GTMP() → 42
+     └─ 模擬暫存器：單一驅動記憶體 byte，與 ACPI／物理 I/O 無關
 ```
 
 - `firmware/vdev.asl`：測試用 `_HID=GBT1458`，不要作為量產識別碼。沒有 WMI、EC、I/O port、MMIO 或硬體寫入。
-- `driver/`：INF 的 **裝置實例**安全性規則只授權 `VdevReader` Service SID 讀取，不更動其他裝置、WMI 命名空間或整類裝置的 ACL。驅動只接受一個 buffered IOCTL；不接受 ACPI 方法名稱或任意硬體命令。
+- `driver/`：INF 只對同一個 `VdevReader` SID 開放 `GENERIC_READ` 和模擬寫入所需的 `FILE_WRITE_DATA`，不開放其他帳號或 `GENERIC_WRITE`。寫入需使用具寫權的 handle；沒有任意 port、地址、長度、寬度或 ACPI 方法的參數。
+- 模擬暫存器初值 `0xA0`，一個裝置實例一個 byte；只有低四位可寫。寫入 `0x00` 到 `0x0F`，超出範圍直接拒絕，保留高四位。此參數是測試值，不是 port 位址。服務會從原值切換到不同的測試值、讀回並還原。
 - `service/`：SCM 服務啟動時執行固定測試，全部通過才回報 Running。沒有管線、網路或一般使用者介面；獨立的 `--probe-denied` 只測試開啟裝置介面。
 - 裝置 ACL 是為了限制一般直接存取，不防能任意修改服務、驅動、韌體或權杖的管理員。VM 檢查不等於量產安全認證。
 
@@ -42,11 +44,13 @@ sc.exe showsid VdevReader
 
 > 若從舊硬體 ID 更新：用這版 `verified-aml/vdev.aml` 冷開機，並安裝以新 INF 重新建立 catalog 且簽署的驅動套件。確認 Windows 枚舉的是 `ACPI\GBT1458`，不是舊裝置或快照還原的狀態。先在測試 VM 驗證，不刷實機 BIOS。量產整合前須確認此 ID 不與既有 ACPI 裝置衝突。
 
+若已安裝前一版 `GBT1458`，SSDT／AML 不用換；請用 **同一版 0.2.0 的簽署驅動套件和服務 EXE** 搭配測試。舊版唯讀 INF 或舊服務 EXE 不能作為這版的通過依據。
+
 ## 3. 由小到大驗證
 
 ```bash
 # Linux：ASan/UBSan 的回傳解析器測試；PATH 有 iasl/acpiexec 時加跑 AML。
-./tests/run-host-tests.sh
+bash tests/run-host-tests.sh
 ```
 
 ```powershell
@@ -57,9 +61,9 @@ sc.exe showsid VdevReader
 .\scripts\test-windows.ps1 -Phase Denied -ReaderExe C:\VdevLab\service\vdev-reader.exe
 ```
 
-正向測試包含固定值 42、未知 IOCTL、帶入非空參數和輸出緩衝區過短。負向測試把「裝置不存在／驅動沒啟動」列為無法判定，不當成拒絕通過。有需要可以再用普通提升權限的管理員程序重跑 Denied，單純特權不應等同取得服務 SID；結果仍須實測。完成後還原 VM 快照。
+正向測試包含固定值 42、未知 IOCTL、錯誤緩衝區、模擬暫存器寫入讀回與還原、非法值不改狀態，以及唯讀 handle 不可寫入。一般帳號的讀取開啟、寫入開啟、讀寫開啟都須回傳拒絕。負向測試把「裝置不存在／驅動沒啟動」列為無法判定，不當成拒絕通過。有需要可以再用普通提升權限的管理員程序重跑 Denied，單純特權不應等同取得服務 SID；結果仍須實測。完成後還原 VM 快照。
 
-服務啟動失敗可用 `sc.exe query VdevReader` 檢查服務專屬代碼：10 開啟裝置失敗；11 查詢失敗；12 回傳格式或值不符；13 未知 IOCTL 未按預期拒絕；14 非空輸入未按預期拒絕；15 輸出過短未按預期拒絕；16 無法建立停止事件。
+服務啟動失敗可用 `sc.exe query VdevReader` 檢查服務專屬代碼：10 開啟裝置失敗；11 查詢失敗；12 回傳格式或值不符；13 未知 IOCTL 未按預期拒絕；14 非空輸入未按預期拒絕；15 輸出過短未按預期拒絕；16 無法建立停止事件；17 模擬暫存器讀取或固定高位錯誤；18 唯讀 handle 測試失敗；19 模擬寫入／讀回不符；20 非法輸入檢查失敗；21 還原驗證失敗。
 
 
 ### Windows VM 內一鍵測試
@@ -70,7 +74,7 @@ sc.exe showsid VdevReader
 .\scripts\test-vm-oneclick.ps1 -ReaderExe C:\VdevLab\service\vdev-reader.exe -ProbeUser VdevProbe
 ```
 
-依序驗證：裝置枚舉 → 驅動綁定和狀態 → **已綁定**的 INF 與服務 SID → 服務讀到 `42` 且拒絕不合法的請求 → 標準帳號直接開啟時收到 `ERROR_ACCESS_DENIED`。最後一關由臨時工作排程以該帳號的 S4U 身分執行，不讀取或保存密碼；若 VM 政策禁止批次登入，會回報未通過，不會替你改政策。工作有逾時，腳本只清理這次建立的排程，不刪除檔案。
+依序驗證：裝置枚舉 → 驅動綁定和狀態 → **已綁定**的 INF 與服務 SID → 服務讀到 `42`、模擬暫存器通過讀寫與還原，且拒絕不合法的請求 → 標準帳號直接開啟時收到 `ERROR_ACCESS_DENIED`。最後一關由臨時工作排程以該帳號的 S4U 身分執行，不讀取或保存密碼；若 VM 政策禁止批次登入，會回報未通過，不會替你改政策。工作有逾時，腳本只清理這次建立的排程，不刪除檔案。
 
 只有全部通過才回傳結束碼 `0`。失敗回傳 `1`，JSON 會標明檢查階段。報告同時輸出到主控台，並在測試目錄建立後儲存至 `%ProgramData%\VdevLab-<run-id>\result.json`。測試目錄保留；只有管理員與 SYSTEM 可以寫入，指定帳號僅有執行所需的讀取權。腳本不安裝驅動、建立帳號、改服務設定或改 VM 開機設定。若要逐關除錯，可用上方的兩階段測試。
 
@@ -82,3 +86,5 @@ sc.exe showsid VdevReader
 - [QEMU：ACPI table 參數](https://www.qemu.org/docs/master/system/qemu-manpage.html)
 
 一鍵測試所用的排程行為：[Microsoft Task Scheduler S4U 登入類型](https://learn.microsoft.com/windows/win32/api/taskschd/ne-taskschd-task_logon_type)。
+
+此版僅用於 Windows VM。沒有存取實體 I/O port、MMIO 或其他硬體暫存器的程式路徑。
