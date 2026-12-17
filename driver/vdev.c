@@ -3,6 +3,7 @@
 #include <acpiioct.h>
 #include "../common/protocol.h"
 #include "../common/acpi_result.h"
+#include "../common/wmbb_input.h"
 #include "../common/sim_register.h"
 #if defined(VDEV_QEMU_MEM_SIM)
 #include "../common/memory_sim_policy.h"
@@ -62,6 +63,22 @@ static const GUID VdevInterface = VDEV_GUID_INIT;
 C_ASSERT(FIELD_OFFSET(ACPI_EVAL_OUTPUT_BUFFER, Argument) == 12);
 C_ASSERT(FIELD_OFFSET(ACPI_METHOD_ARGUMENT, Data) == 4);
 C_ASSERT(sizeof(ULONG) == sizeof(uint32_t));
+C_ASSERT(FIELD_OFFSET(VDEV_WMBB_INPUT, Args) ==
+         FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_COMPLEX, Argument));
+C_ASSERT(FIELD_OFFSET(VDEV_WMBB_INPUT, Signature) ==
+         FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_COMPLEX, Signature));
+C_ASSERT(FIELD_OFFSET(VDEV_WMBB_INPUT, MethodName) ==
+         FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_COMPLEX, MethodName));
+C_ASSERT(FIELD_OFFSET(VDEV_WMBB_INPUT, Size) ==
+         FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_COMPLEX, Size));
+C_ASSERT(FIELD_OFFSET(VDEV_WMBB_INPUT, Count) ==
+         FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_COMPLEX, ArgumentCount));
+C_ASSERT(FIELD_OFFSET(VDEV_WMBB_ARGUMENT, Type) == FIELD_OFFSET(ACPI_METHOD_ARGUMENT, Type));
+C_ASSERT(FIELD_OFFSET(VDEV_WMBB_ARGUMENT, Length) == FIELD_OFFSET(ACPI_METHOD_ARGUMENT, DataLength));
+C_ASSERT(FIELD_OFFSET(VDEV_WMBB_ARGUMENT, Value) == FIELD_OFFSET(ACPI_METHOD_ARGUMENT, Data));
+C_ASSERT(sizeof(VDEV_WMBB_ARGUMENT) == (FIELD_OFFSET(ACPI_METHOD_ARGUMENT, Data) + sizeof(ULONG)));
+C_ASSERT(sizeof(VDEV_WMBB_INPUT) == FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_COMPLEX, Argument) +
+         VDEV_WMBB_ARG_COUNT * sizeof(VDEV_WMBB_ARGUMENT));
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
 {
@@ -452,11 +469,63 @@ static VOID VdevSimMemReadIoctl(WDFDEVICE device, WDFREQUEST request,
 }
 #endif
 
+/* 固定三個整數，不允許輸入方法名稱、參數或 ACPI 路徑。 */
+static VOID VdevWmbbIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len, size_t in_len)
+{
+    VDEV_WMBB_INPUT input;
+    struct { ACPI_EVAL_OUTPUT_BUFFER value; UCHAR spare[32]; } reply = {0};
+    WDF_MEMORY_DESCRIPTOR in_desc, out_desc;
+    WDF_REQUEST_SEND_OPTIONS options;
+    PVOID output;
+    ULONG_PTR returned = 0;
+    uint32_t result;
+    NTSTATUS status;
+
+    if (in_len != 0 || out_len > sizeof(result)) {
+        WdfRequestComplete(request, STATUS_INVALID_PARAMETER);
+        return;
+    }
+    if (out_len < sizeof(result)) {
+        WdfRequestComplete(request, STATUS_BUFFER_TOO_SMALL);
+        return;
+    }
+    status = WdfRequestRetrieveOutputBuffer(request, sizeof(result), &output, NULL);
+    if (!NT_SUCCESS(status)) {
+        WdfRequestComplete(request, status);
+        return;
+    }
+    input = vdev_wmbb_input(ACPI_EVAL_INPUT_BUFFER_COMPLEX_SIGNATURE,
+                           ACPI_METHOD_ARGUMENT_INTEGER);
+    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&in_desc, &input, sizeof(input));
+    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&out_desc, &reply, sizeof(reply));
+    WDF_REQUEST_SEND_OPTIONS_INIT(&options, WDF_REQUEST_SEND_OPTION_TIMEOUT);
+    WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&options, WDF_REL_TIMEOUT_IN_SEC(3));
+    status = WdfIoTargetSendIoctlSynchronously(
+        WdfDeviceGetIoTarget(WdfIoQueueGetDevice(queue)), NULL, IOCTL_ACPI_EVAL_METHOD,
+        &in_desc, &out_desc, &options, &returned);
+    if (NT_SUCCESS(status)) {
+        if (returned > sizeof(reply) ||
+            !vdev_parse_result((const unsigned char *)&reply, (size_t)returned,
+                               ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE,
+                               ACPI_METHOD_ARGUMENT_INTEGER, &result)) {
+            status = STATUS_DEVICE_PROTOCOL_ERROR;
+        } else {
+            RtlCopyMemory(output, &result, sizeof(result));
+            WdfRequestCompleteWithInformation(request, STATUS_SUCCESS, sizeof(result));
+            return;
+        }
+    }
+    WdfRequestComplete(request, status);
+}
+
 /* 依 IOCTL 分派請求；各處理常式負責完成自己的請求。 */
 VOID VdevIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len,
                size_t in_len, ULONG code)
 {
     switch (code) {
+    case VDEV_IOCTL_WMBB_READ:
+        VdevWmbbIoctl(queue, request, out_len, in_len);
+        return;
     case VDEV_IOCTL_READ:
         VdeAcpiIoctl(queue, request, out_len, in_len);
         return;
