@@ -218,29 +218,36 @@ static DWORD validate_wmbb(HANDLE h)
 }
 
 #if defined(VDEV_QEMU_MEM_SIM)
+#include "../common/memory_sim_policy.h"
 static BOOL mem_read_tail(HANDLE h, BYTE result[4])
 {
-    BYTE request[] = {0xfc,0x0f,0,0, 4,0,0,0}; /* offset 4092, length 4 */
+    BYTE request[VDEV_MEM_SIM_REQUEST_BYTES];
     DWORD count = 0;
+    vdev_mem_sim_make_header(request, VDEV_MEM_SIM_BYTES - 4, 4);
     return DeviceIoControl(h, VDEV_IOCTL_MEM_SIM_READ, request, sizeof(request),
                            result, 4, &count, NULL) && count == 4;
 }
 
 static DWORD validate_memory_sim(HANDLE h)
 {
-    BYTE sample[] = {0xfc,0x0f,0,0, 4,0,0,0, 0,0,0,0};
+    BYTE sample[VDEV_MEM_SIM_REQUEST_BYTES + 4];
+    BYTE old_read[] = {0xfc,0x0f,0,0, 4,0,0,0};
     BYTE restore[sizeof(sample)];
     BYTE invalid[sizeof(sample)];
     BYTE before[4], actual[4];
     DWORD count = 0, error = 0;
     HANDLE ro;
     BOOL ok;
-    if (!mem_read_tail(h, before)) return S_MEMORY_SIM;
-    for (unsigned i = 0; i < 4; ++i) sample[8 + i] = (BYTE)(before[i] ^ 0xA5U);
+    if (DeviceIoControl(h, VDEV_IOCTL_MEM_SIM_READ, old_read, sizeof(old_read), actual,
+                        sizeof(actual), &count, NULL) ||
+        GetLastError() != ERROR_INVALID_PARAMETER ||
+        !mem_read_tail(h, before)) return S_MEMORY_SIM;
+    vdev_mem_sim_make_header(sample, VDEV_MEM_SIM_BYTES - 4, 4);
+    for (unsigned i = 0; i < 4; ++i) sample[VDEV_MEM_SIM_REQUEST_BYTES + i] = (BYTE)(before[i] ^ 0xA5U);
     memcpy(restore, sample, sizeof(sample));
-    memcpy(restore + 8, before, sizeof(before));
+    memcpy(restore + VDEV_MEM_SIM_REQUEST_BYTES, before, sizeof(before));
     memcpy(invalid, sample, sizeof(sample));
-    invalid[0] = 0xfd; /* 4 bytes at offset 4093 would cross the boundary. */
+    vdev_mem_sim_make_header(invalid, VDEV_MEM_SIM_BYTES - 3, 4);
 
     ro = open_vdev(GENERIC_READ, &error);
     if (ro == INVALID_HANDLE_VALUE) return S_MEMORY_SIM;
@@ -253,7 +260,7 @@ static DWORD validate_memory_sim(HANDLE h)
              mem_read_tail(h, actual) && memcmp(before, actual, sizeof(before)) == 0 &&
              DeviceIoControl(h, VDEV_IOCTL_MEM_SIM_WRITE, sample, sizeof(sample),
                              NULL, 0, &count, NULL) && count == 0 &&
-             mem_read_tail(h, actual) && memcmp(sample + 8, actual, sizeof(actual)) == 0;
+             mem_read_tail(h, actual) && memcmp(sample + VDEV_MEM_SIM_REQUEST_BYTES, actual, sizeof(actual)) == 0;
     }
     /* 即使測試失敗，也嘗試還原測試區資料。 */
     if (!DeviceIoControl(h, VDEV_IOCTL_MEM_SIM_WRITE, restore, sizeof(restore),
