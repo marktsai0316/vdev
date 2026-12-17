@@ -31,7 +31,7 @@
 #define VDEV_IOCTL_IO_SIM_WRITE CTL_CODE(0x8001U, 0x80A, METHOD_BUFFERED, FILE_WRITE_ACCESS)
 #endif
 #if defined(VDEV_QEMU_MEM_SIM)
-/* offset 與 length 各為 32-bit 小端序，沒有實體位址欄位。 */
+/* offset 為 64-bit、length 為 32-bit，皆小端序，沒有實體位址欄位。 */
 #define VDEV_IOCTL_MEM_SIM_READ CTL_CODE(0x8001U, 0x80B, METHOD_BUFFERED, FILE_READ_ACCESS)
 #define VDEV_IOCTL_MEM_SIM_WRITE CTL_CODE(0x8001U, 0x80D, METHOD_BUFFERED, FILE_WRITE_ACCESS)
 #endif
