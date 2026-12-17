@@ -134,3 +134,55 @@ bash tests/run-host-tests.sh
 
 參考：[Microsoft KMDF 轉譯資源](https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/raw-and-translated-resources)、
 [QEMU PC 埠處理器](https://github.com/qemu/qemu/blob/master/hw/i386/pc.c)。
+
+## 選用：CPU MSR／CPUID 診斷
+
+兩項可獨立開啟，預設都不建入。先在可還原的 Windows 11 x64 VM 測試。
+不需要改 AML 或 INF，也不需要啟用 Port 80。沿用 VdevReader 的裝置 ACL，
+不對一般應用程式開放裝置。所有欄位為 Windows x64 小端序。
+
+| 建置選項 | IOCTL | 輸入／輸出 | 行為 |
+|---|---|---|---|
+| `-EnableQemuMsr` | `VDEV_IOCTL_MSR_TSC_READ` | 0／8 bytes | 只讀 IA32_TSC（0x10）。先確認 GenuineIntel、基本 leaf 1 與 TSC、MSR 功能位元；不支援則失敗，不回傳假值。 |
+| `-EnableQemuMsr` | `VDEV_IOCTL_MSR_SIM_READ` | 0／8 bytes | 讀取每個裝置獨立的 64-bit 模擬值，重建裝置後初始化為 0。 |
+| `-EnableQemuMsr` | `VDEV_IOCTL_MSR_SIM_WRITE` | 8／0 bytes | 只寫入驅動記憶體，需有寫入權限的 handle，不執行 WRMSR。 |
+| `-EnableQemuCpuid` | `VDEV_IOCTL_CPUID_READ` | 0／32 bytes | 固定依序回傳 leaf 0 與 1，各為 EAX、EBX、ECX、EDX 四個 32-bit 欄位。 |
+
+CPUID 廠牌字串使用 leaf 0 的 EBX、EDX、ECX 順序；raw 回傳欄位不重排。
+CPUID 不限 Intel 廠牌；**只有固定 MSR 唯讀路徑**限制 Intel。
+虛擬機呈現的 CPUID 與 TSC 是 guest 所見，不代表實體主機的識別或暫存器值。
+不接受外部 MSR index、CPUID leaf/subleaf 或實體寫入請求。
+
+1. 主機回歸：`bash tests/run-host-tests.sh`，會檢查 CPUID 功能位元與兩項介面長度。
+2. 從 Windows x64 建置環境執行（路徑依實際環境替換）：
+   ```powershell
+   .\scripts\build.ps1 -Iasl 'C:\Tools\ACPICA\iasl.exe' -Inf2Cat 'C:\Tools\Inf2Cat.exe' -EnableQemuMsr -EnableQemuCpuid
+   ```
+   依前述 VM 流程測試簽署，且服務與驅動必須使用同一批建置輸出。
+3. 在 VM 執行 `scripts/test-windows.ps1 -Phase Service -ReaderExe <path>`；
+   服務會確認 CPUID 廠牌與使用者模式讀取一致，檢查 MSR 讀取的回傳長度、
+   模擬值寫入／讀回／還原，以及唯讀 handle 與錯誤輸入被拒絕。
+   用標準帳戶執行 Denied 測試，確認裝置 ACL 不變。
+   服務代碼：23 為 TSC 讀取測試失敗，24 為模擬 MSR 測試失敗，25 為 CPUID 測試失敗。
+   這是服務自我測試，不是另外開放的 CLI 或網路介面。
+
+參考：[Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)、
+[Microsoft 高權限驅動安全指引](https://learn.microsoft.com/zh-tw/windows-hardware/drivers/driversecurity/driver-security-dev-best-practices)。
+
+## 直接查詢 CPU（不需要驅動程式）
+
+在 Windows x64 終端，切到含 `vdev-reader.exe` 的目錄，以一般使用者執行：
+
+```powershell
+.\vdev-reader.exe --cpu-id
+```
+
+輸出廠牌字串、Family、Model、Stepping，以及 TSC／MSR 支援旗標。
+一般建置就包含此指令，不需開啟診斷旗標、啟動服務或安裝驅動程式。
+查詢只執行使用者模式的 CPUID leaf 0／1，不讀寫 MSR。
+在 VM 或混合核心 CPU 上，結果是來賓／當下取樣的邏輯處理器所見，
+不是全核心清單。結束碼：0 成功，1 輸出錯誤，2 找不到 leaf 1。
+
+依 [Microsoft CPUID 內建函式](https://learn.microsoft.com/zh-tw/cpp/intrinsics/cpuid-cpuidex?view=msvc-170)、
+[Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+與 [AMD CPUID 規格](https://www.amd.com/content/dam/amd/en/documents/archived-tech-docs/design-guides/25481.pdf) 實作。
