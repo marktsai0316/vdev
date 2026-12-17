@@ -21,7 +21,7 @@ static HANDLE g_stop;
 enum { S_OPEN = 10, S_QUERY = 11, S_VALUE = 12, S_UNKNOWN = 13,
        S_INPUT = 14, S_OUTPUT = 15, S_STOP_EVENT = 16, S_SIM_READ = 17, S_SIM_RO_HANDLE = 18,
        S_SIM_WRITE = 19, S_SIM_INVALID = 20, S_SIM_RESTORE = 21,
-       S_DEBUG80 = 22, S_MSR_TSC = 23, S_MSR_SIM = 24, S_CPUID = 25, S_WMBB = 26 };
+       S_DEBUG80 = 22, S_MSR_TSC = 23, S_MSR_SIM = 24, S_CPUID = 25, S_WMBB = 26, S_MEMORY_SIM = 27 };
 
 /* 使用介面 GUID 查找唯一的現有裝置，再以呼叫端要求的權限開啟。 */
 static HANDLE open_vdev(DWORD desired, DWORD *error)
@@ -217,6 +217,53 @@ static DWORD validate_wmbb(HANDLE h)
     return 0;
 }
 
+#if defined(VDEV_QEMU_MEM_SIM)
+static BOOL mem_read_tail(HANDLE h, BYTE result[4])
+{
+    BYTE request[] = {0xfc,0x0f,0,0, 4,0,0,0}; /* offset 4092, length 4 */
+    DWORD count = 0;
+    return DeviceIoControl(h, VDEV_IOCTL_MEM_SIM_READ, request, sizeof(request),
+                           result, 4, &count, NULL) && count == 4;
+}
+
+static DWORD validate_memory_sim(HANDLE h)
+{
+    BYTE sample[] = {0xfc,0x0f,0,0, 4,0,0,0, 0,0,0,0};
+    BYTE restore[sizeof(sample)];
+    BYTE invalid[sizeof(sample)];
+    BYTE before[4], actual[4];
+    DWORD count = 0, error = 0;
+    HANDLE ro;
+    BOOL ok;
+    if (!mem_read_tail(h, before)) return S_MEMORY_SIM;
+    for (unsigned i = 0; i < 4; ++i) sample[8 + i] = (BYTE)(before[i] ^ 0xA5U);
+    memcpy(restore, sample, sizeof(sample));
+    memcpy(restore + 8, before, sizeof(before));
+    memcpy(invalid, sample, sizeof(sample));
+    invalid[0] = 0xfd; /* 4 bytes at offset 4093 would cross the boundary. */
+
+    ro = open_vdev(GENERIC_READ, &error);
+    if (ro == INVALID_HANDLE_VALUE) return S_MEMORY_SIM;
+    ok = !DeviceIoControl(ro, VDEV_IOCTL_MEM_SIM_WRITE, sample, sizeof(sample),
+                          NULL, 0, &count, NULL) && GetLastError() == ERROR_ACCESS_DENIED;
+    CloseHandle(ro);
+    if (ok) {
+        ok = !DeviceIoControl(h, VDEV_IOCTL_MEM_SIM_WRITE, invalid, sizeof(invalid),
+                              NULL, 0, &count, NULL) && GetLastError() == ERROR_INVALID_PARAMETER &&
+             mem_read_tail(h, actual) && memcmp(before, actual, sizeof(before)) == 0 &&
+             DeviceIoControl(h, VDEV_IOCTL_MEM_SIM_WRITE, sample, sizeof(sample),
+                             NULL, 0, &count, NULL) && count == 0 &&
+             mem_read_tail(h, actual) && memcmp(sample + 8, actual, sizeof(actual)) == 0;
+    }
+    /* 即使測試失敗，也嘗試還原測試區資料。 */
+    if (!DeviceIoControl(h, VDEV_IOCTL_MEM_SIM_WRITE, restore, sizeof(restore),
+                         NULL, 0, &count, NULL) || count != 0 ||
+        !mem_read_tail(h, actual) || memcmp(before, actual, sizeof(before)) != 0)
+        return S_MEMORY_SIM;
+    return ok ? 0 : S_MEMORY_SIM;
+}
+#endif
+
 static DWORD validate_authorized(void)
 {
     DWORD error = 0, count = 0, value = 0, stage = 0;
@@ -237,6 +284,9 @@ static DWORD validate_authorized(void)
              GetLastError() != ERROR_INSUFFICIENT_BUFFER) stage = S_OUTPUT;
     if (stage == 0) stage = validate_wmbb(h);
     if (stage == 0) stage = validate_simulated(h);
+#if defined(VDEV_QEMU_MEM_SIM)
+    if (stage == 0) stage = validate_memory_sim(h);
+#endif
 #if defined(VDEV_QEMU_CPUID)
     if (stage == 0) stage = validate_cpuid(h);
 #endif
