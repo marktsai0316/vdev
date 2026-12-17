@@ -75,10 +75,16 @@ C_ASSERT(FIELD_OFFSET(VDEV_WMBB_INPUT, Count) ==
          FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_COMPLEX, ArgumentCount));
 C_ASSERT(FIELD_OFFSET(VDEV_WMBB_ARGUMENT, Type) == FIELD_OFFSET(ACPI_METHOD_ARGUMENT, Type));
 C_ASSERT(FIELD_OFFSET(VDEV_WMBB_ARGUMENT, Length) == FIELD_OFFSET(ACPI_METHOD_ARGUMENT, DataLength));
-C_ASSERT(FIELD_OFFSET(VDEV_WMBB_ARGUMENT, Value) == FIELD_OFFSET(ACPI_METHOD_ARGUMENT, Data));
+C_ASSERT(FIELD_OFFSET(VDEV_WMBB_ARGUMENT, Data) == FIELD_OFFSET(ACPI_METHOD_ARGUMENT, Data));
 C_ASSERT(sizeof(VDEV_WMBB_ARGUMENT) == (FIELD_OFFSET(ACPI_METHOD_ARGUMENT, Data) + sizeof(ULONG)));
 C_ASSERT(sizeof(VDEV_WMBB_INPUT) == FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_COMPLEX, Argument) +
          VDEV_WMBB_ARG_COUNT * sizeof(VDEV_WMBB_ARGUMENT));
+C_ASSERT(FIELD_OFFSET(ACPI_EVAL_OUTPUT_BUFFER, Signature) == 0);
+C_ASSERT(FIELD_OFFSET(ACPI_EVAL_OUTPUT_BUFFER, Length) == 4);
+C_ASSERT(FIELD_OFFSET(ACPI_EVAL_OUTPUT_BUFFER, Count) == 8);
+C_ASSERT(FIELD_OFFSET(ACPI_EVAL_OUTPUT_BUFFER, Argument) == 12);
+C_ASSERT(VDEV_WMBB_REPLY_BYTES == FIELD_OFFSET(ACPI_EVAL_OUTPUT_BUFFER, Argument) +
+         FIELD_OFFSET(ACPI_METHOD_ARGUMENT, Data) + VDEV_WMBB_BUFFER_BYTES);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
 {
@@ -486,7 +492,7 @@ static VOID VdevSimMemReadIoctl(WDFDEVICE device, WDFREQUEST request,
 }
 #endif
 
-/* 固定三個整數，不允許輸入方法名稱、參數或 ACPI 路徑。 */
+/* 固定兩個整數及一個測試 Buffer，不接受外部方法名稱、參數或路徑。 */
 static VOID VdevWmbbIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len, size_t in_len)
 {
     VDEV_WMBB_INPUT input;
@@ -495,7 +501,7 @@ static VOID VdevWmbbIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len, si
     WDF_REQUEST_SEND_OPTIONS options;
     PVOID output;
     ULONG_PTR returned = 0;
-    uint32_t result;
+    const uint32_t result = VDEV_WMBB_EXPECTED_VALUE;
     NTSTATUS status;
 
     if (in_len != 0 || out_len > sizeof(result)) {
@@ -512,7 +518,7 @@ static VOID VdevWmbbIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len, si
         return;
     }
     input = vdev_wmbb_input(ACPI_EVAL_INPUT_BUFFER_COMPLEX_SIGNATURE,
-                           ACPI_METHOD_ARGUMENT_INTEGER);
+                           ACPI_METHOD_ARGUMENT_INTEGER, ACPI_METHOD_ARGUMENT_BUFFER);
     WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&in_desc, &input, sizeof(input));
     WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&out_desc, &reply, sizeof(reply));
     WDF_REQUEST_SEND_OPTIONS_INIT(&options, WDF_REQUEST_SEND_OPTION_TIMEOUT);
@@ -522,9 +528,9 @@ static VOID VdevWmbbIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len, si
         &in_desc, &out_desc, &options, &returned);
     if (NT_SUCCESS(status)) {
         if (returned > sizeof(reply) ||
-            !vdev_parse_result((const unsigned char *)&reply, (size_t)returned,
-                               ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE,
-                               ACPI_METHOD_ARGUMENT_INTEGER, &result)) {
+            !vdev_wmbb_reply_valid((const unsigned char *)&reply, (size_t)returned,
+                                   ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE,
+                                   ACPI_METHOD_ARGUMENT_BUFFER)) {
             status = STATUS_DEVICE_PROTOCOL_ERROR;
         } else {
             RtlCopyMemory(output, &result, sizeof(result));
