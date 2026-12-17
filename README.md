@@ -89,6 +89,21 @@ bash tests/run-host-tests.sh
 
 此版僅用於 Windows VM。未啟用下節選項的一般建置，不含 Port 80 或其他硬體 I/O 寫入路徑。
 
+## WMBB Buffer 往返驗證（僅測試 VM）
+
+- AML `WMBB` 保留 `Serialized`，接受 `Integer 0`（實例）、`Integer 1`
+  （方法 ID）、四位元組 `Buffer`，並回傳該 Buffer。無效的型別、實例、
+  方法 ID 或長度回傳空 Buffer。不涉及 WMI 註冊、MOF 或 OEM 硬體操作。
+- KMDF 固定傳入 `11 22 33 44`；只接受一個型別、長度與內容都正確的
+  回傳 Buffer。既有 `VDEV_IOCTL_WMBB_READ` 不收輸入，成功仍回傳
+  `UINT32 0`；錯誤由驅動回報。Service SID ACL 不變。
+- 用原始碼成對重建 SSDT、driver 及配套服務。不要使用
+  `verified-aml/vdev.aml` 的舊快照來測 WMBB；務必把新 AML 裝入測試 VM
+  並冷開機，確認實際綁定的是同版驅動。正常啟動服務就會跑 WMBB 自測；
+  失敗回報服務代碼 26。若不確定載入版本，單看服務啟動不算 Buffer 路徑驗證。
+- Linux 主機跑 `bash tests/run-host-tests.sh`；安裝 ACPICA 的 `iasl`
+  與 `acpiexec` 後會驗證 AML 正反例，並一起回歸 GTMP = 42。
+
 ## 選用：QEMU Port 0x80 直接寫入測試
 
 **只用於可還原的 x86-64 QEMU Windows VM。** 一般建置不包含此 IOCTL 或埠寫入。
