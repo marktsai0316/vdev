@@ -4,8 +4,14 @@
 #include <setupapi.h>
 #include <stdio.h>
 #include <wchar.h>
+#include <intrin.h>
+#include "cpu-id-cli.h"
 #include "../common/protocol.h"
 #include "../common/sim_register.h"
+#if defined(VDEV_QEMU_CPUID)
+#include <string.h>
+#include "../common/cpuid_result.h"
+#endif
 
 static const GUID VdevInterface = VDEV_GUID_INIT;
 static SERVICE_STATUS_HANDLE g_status;
@@ -15,7 +21,7 @@ static HANDLE g_stop;
 enum { S_OPEN = 10, S_QUERY = 11, S_VALUE = 12, S_UNKNOWN = 13,
        S_INPUT = 14, S_OUTPUT = 15, S_STOP_EVENT = 16, S_SIM_READ = 17, S_SIM_RO_HANDLE = 18,
        S_SIM_WRITE = 19, S_SIM_INVALID = 20, S_SIM_RESTORE = 21,
-       S_DEBUG80 = 22 };
+       S_DEBUG80 = 22, S_MSR_TSC = 23, S_MSR_SIM = 24, S_CPUID = 25 };
 
 /* 使用介面 GUID 查找唯一的現有裝置，再以呼叫端要求的權限開啟。 */
 static HANDLE open_vdev(DWORD desired, DWORD *error)
@@ -117,6 +123,82 @@ static DWORD validate_simulated(HANDLE h)
 }
 
 /* 驗證固定的 GTMP 回傳值、錯誤請求及模擬讀寫。 */
+#if defined(VDEV_QEMU_MSR)
+static BOOL msr_read(HANDLE h, DWORD code, ULONGLONG *value)
+{
+    DWORD count = 0;
+    return DeviceIoControl(h, code, NULL, 0, value, sizeof(*value), &count, NULL) &&
+           count == sizeof(*value);
+}
+
+static BOOL msr_sim_write(HANDLE h, ULONGLONG value)
+{
+    DWORD count = 0;
+    return DeviceIoControl(h, VDEV_IOCTL_MSR_SIM_WRITE, &value, sizeof(value),
+                           NULL, 0, &count, NULL) && count == 0;
+}
+
+static DWORD validate_msr(HANDLE h)
+{
+    ULONGLONG tsc = 0, before = 0, after = 0, sample;
+    DWORD count = 0, error = 0;
+    ULONG index = 0x10U;
+    HANDLE ro;
+    BOOL ok;
+
+    /* 有輸入時必須拒絕；即使是固定的合法 MSR index 也不接受。 */
+    if (DeviceIoControl(h, VDEV_IOCTL_MSR_TSC_READ, &index, sizeof(index),
+                        &tsc, sizeof(tsc), &count, NULL) ||
+        GetLastError() != ERROR_INVALID_PARAMETER ||
+        !msr_read(h, VDEV_IOCTL_MSR_TSC_READ, &tsc)) return S_MSR_TSC;
+    if (!msr_read(h, VDEV_IOCTL_MSR_SIM_READ, &before)) return S_MSR_SIM;
+    sample = before ^ 0xA55AA55A01234567ULL;
+    ro = open_vdev(GENERIC_READ, &error);
+    if (ro == INVALID_HANDLE_VALUE) return S_MSR_SIM;
+    ok = !DeviceIoControl(ro, VDEV_IOCTL_MSR_SIM_WRITE, &sample, sizeof(sample),
+                          NULL, 0, &count, NULL) && GetLastError() == ERROR_ACCESS_DENIED;
+    CloseHandle(ro);
+
+    if (!ok ||
+        DeviceIoControl(h, VDEV_IOCTL_MSR_SIM_WRITE, &sample, sizeof(sample) - 1,
+                        NULL, 0, &count, NULL) ||
+        GetLastError() != ERROR_INVALID_PARAMETER ||
+        !msr_read(h, VDEV_IOCTL_MSR_SIM_READ, &after) || after != before)
+        return S_MSR_SIM;
+
+    ok = msr_sim_write(h, sample) && msr_read(h, VDEV_IOCTL_MSR_SIM_READ, &after) &&
+         after == sample;
+    /* 即使寫入測試沒有通過，也嘗試還原並核對原值。 */
+    if (!msr_sim_write(h, before) || !msr_read(h, VDEV_IOCTL_MSR_SIM_READ, &after) ||
+        after != before) return S_MSR_SIM;
+    return ok ? 0 : S_MSR_SIM;
+}
+#endif
+
+#if defined(VDEV_QEMU_CPUID)
+static DWORD validate_cpuid(HANDLE h)
+{
+    VDEV_CPUID_RESULT result;
+    int local_leaf0[4];
+    DWORD count = 0;
+    ULONG leaf = 1;
+    if (DeviceIoControl(h, VDEV_IOCTL_CPUID_READ, &leaf, sizeof(leaf), &result,
+                        sizeof(result), &count, NULL) ||
+        GetLastError() != ERROR_INVALID_PARAMETER ||
+        DeviceIoControl(h, VDEV_IOCTL_CPUID_READ, NULL, 0, &result,
+                        sizeof(result) - 1, &count, NULL) ||
+        GetLastError() != ERROR_INVALID_PARAMETER ||
+        !DeviceIoControl(h, VDEV_IOCTL_CPUID_READ, NULL, 0, &result,
+                         sizeof(result), &count, NULL) ||
+        count != sizeof(result) || result.Leaf0[0] < 1U) return S_CPUID;
+    /* 廠牌與使用者模式 CPUID 核對；不比較可能因核心而異的 leaf 1。 */
+    __cpuid(local_leaf0, 0);
+    if (memcmp(&result.Leaf0[1], &local_leaf0[1],
+               sizeof(result.Leaf0) - sizeof(result.Leaf0[0])) != 0) return S_CPUID;
+    return 0;
+}
+#endif
+
 static DWORD validate_authorized(void)
 {
     DWORD error = 0, count = 0, value = 0, stage = 0;
@@ -136,6 +218,12 @@ static DWORD validate_authorized(void)
                              1, &count, NULL) ||
              GetLastError() != ERROR_INSUFFICIENT_BUFFER) stage = S_OUTPUT;
     if (stage == 0) stage = validate_simulated(h);
+#if defined(VDEV_QEMU_CPUID)
+    if (stage == 0) stage = validate_cpuid(h);
+#endif
+#if defined(VDEV_QEMU_MSR)
+    if (stage == 0) stage = validate_msr(h);
+#endif
 #if defined(VDEV_QEMU_PORT80)
     /* 拒絕有參數的請求，然後只發出一次固定的 VM 測試寫入。 */
     if (stage == 0 &&
@@ -193,8 +281,22 @@ static VOID WINAPI service_main(DWORD argc, LPWSTR *argv)
     report(SERVICE_STOPPED, stage);
 }
 
+static void query_cpu_leaf(int regs[4], int leaf)
+{
+    __cpuid(regs, leaf);
+}
+
 int wmain(int argc, wchar_t **argv)
 {
+    if (argc == 2 && wcscmp(argv[1], L"--cpu-id") == 0) {
+        VDEV_CPU_ID id;
+        /* 在 Windows 服務或裝置存取之前直接完成使用者模式查詢。 */
+        if (!vdev_query_cpu_id(query_cpu_leaf, &id)) {
+            fputs("CPUID leaf 1 is not available.\n", stderr);
+            return 2;
+        }
+        return vdev_print_cpu_id(stdout, &id) && fflush(stdout) == 0 ? 0 : 1;
+    }
     if (argc == 2 && wcscmp(argv[1], L"--protocol-version") == 0) {
         puts("vdev-vm-sim-2");
         return 0;
@@ -223,7 +325,7 @@ int wmain(int argc, wchar_t **argv)
     if (argc != 1) return 64;
     SERVICE_TABLE_ENTRYW table[] = {{(LPWSTR)VDEV_SERVICE_NAME, service_main}, {NULL, NULL}};
     if (!StartServiceCtrlDispatcherW(table)) {
-        fprintf(stderr, "Run via SCM, or pass --probe-denied (Win32 %lu).\n",
+        fprintf(stderr, "Run via SCM, or pass --cpu-id / --probe-denied (Win32 %lu).\n",
                 (unsigned long)GetLastError());
         return 1;
     }
