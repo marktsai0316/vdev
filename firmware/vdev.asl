@@ -20,6 +20,12 @@ DefinitionBlock ("", "SSDT", 2, "VDEV  ", "VDEVTEST", 0x00000001)
             {
                 Return (0x2A)
             }
+
+            /* 測試用 stub：保留三個參數，暫不解析或存取硬體。 */
+            Method (WMBB, 3, Serialized)
+            {
+                Return (Zero)
+            }
         }
     }
 }
