@@ -1,4 +1,4 @@
-#define WIN32_LEAN_AND_MEAN
+﻿#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winioctl.h>
 #include <setupapi.h>
@@ -16,6 +16,7 @@ enum { S_OPEN = 10, S_QUERY = 11, S_VALUE = 12, S_UNKNOWN = 13,
        S_INPUT = 14, S_OUTPUT = 15, S_STOP_EVENT = 16, S_SIM_READ = 17, S_SIM_RO_HANDLE = 18,
        S_SIM_WRITE = 19, S_SIM_INVALID = 20, S_SIM_RESTORE = 21 };
 
+/* 使用介面 GUID 查找唯一的現有裝置，再以呼叫端要求的權限開啟。 */
 static HANDLE open_vdev(DWORD desired, DWORD *error)
 {
     HDEVINFO set;
@@ -44,6 +45,7 @@ static HANDLE open_vdev(DWORD desired, DWORD *error)
         *error = GetLastError();
         if (*error != ERROR_NO_MORE_ITEMS) goto done;
     }
+    /* 先取得所需緩衝區大小，再讀取介面路徑。 */
     if (SetupDiGetDeviceInterfaceDetailW(set, &iface, NULL, 0, &required, NULL) ||
         GetLastError() != ERROR_INSUFFICIENT_BUFFER ||
         required < (DWORD)sizeof(*detail) || required > 65536U) {
@@ -69,6 +71,7 @@ done:
     return handle;
 }
 
+/* 模擬介面的資料固定為一個位元組，不指定硬體位址。 */
 static BOOL sim_read(HANDLE h, BYTE *value)
 {
     DWORD n = 0;
@@ -81,6 +84,7 @@ static BOOL sim_write(HANDLE h, BYTE value)
     return DeviceIoControl(h, VDEV_IOCTL_SIM_WRITE, &value, 1, NULL, 0, &n, NULL) && n == 0;
 }
 
+/* 驗證唯讀控制代碼無法寫入，以及非法值和長度不會變更模擬狀態。 */
 static DWORD validate_simulated(HANDLE h)
 {
     BYTE before = 0, now = 0, invalid = 0x10, malformed[2] = {0,0};
@@ -105,11 +109,13 @@ static DWORD validate_simulated(HANDLE h)
          GetLastError() != ERROR_INVALID_PARAMETER ||
          !sim_read(h, &now) || now != (BYTE)(VDEV_SIM_RESET | next))) stage = S_SIM_INVALID;
 
+    /* 復原原值並讀回確認，避免本輪自我測試留下狀態。 */
     if (!sim_write(h, (BYTE)(before & VDEV_SIM_MASK)) ||
         !sim_read(h, &now) || now != before) return S_SIM_RESTORE;
     return stage;
 }
 
+/* 驗證固定的 GTMP 回傳值、錯誤請求及模擬讀寫。 */
 static DWORD validate_authorized(void)
 {
     DWORD error = 0, count = 0, value = 0, stage = 0;
@@ -157,6 +163,7 @@ static DWORD WINAPI control(DWORD command, DWORD kind, LPVOID data, LPVOID conte
     return NO_ERROR;
 }
 
+/* 只有在自我測試成功後才向 SCM 回報 Running。 */
 static VOID WINAPI service_main(DWORD argc, LPWSTR *argv)
 {
     DWORD stage;
@@ -183,6 +190,7 @@ int wmain(int argc, wchar_t **argv)
         puts("vdev-vm-sim-2");
         return 0;
     }
+    /* 讀、寫及讀寫三種開啟方式都必須明確收到 Access Denied。 */
     if (argc == 2 && wcscmp(argv[1], L"--probe-denied") == 0) {
         static const DWORD rights[] = {GENERIC_READ, FILE_WRITE_DATA,
                                         GENERIC_READ | FILE_WRITE_DATA};
