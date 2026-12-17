@@ -9,10 +9,20 @@
 DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD VdevAdd;
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL VdevIoctl;
+#if defined(VDEV_QEMU_PORT80)
+#if !defined(_M_AMD64)
+#error The QEMU Port 80 lab build requires x64.
+#endif
+EVT_WDF_DEVICE_PREPARE_HARDWARE VdevPrepareHardware;
+EVT_WDF_DEVICE_RELEASE_HARDWARE VdevReleaseHardware;
+#endif
 
-/* 每個裝置各自保存一個模擬暫存器；不會存取實體 I/O Port。 */
+/* 每個裝置各自保存模擬暫存器；選用的 VM Port 80 路徑另行處理。 */
 typedef struct _VDEV_CONTEXT {
     UCHAR SimRegister;
+#if defined(VDEV_QEMU_PORT80)
+    PUCHAR DebugPort;
+#endif
 } VDEV_CONTEXT;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(VDEV_CONTEXT, VdevGetContext)
 
@@ -31,14 +41,74 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
                            &config, WDF_NO_HANDLE);
 }
 
+#if defined(VDEV_QEMU_PORT80)
+/* 只接受單一、恰好一個位元組的 0x80 I/O 資源；不掃描、不猜測。 */
+static PCM_PARTIAL_RESOURCE_DESCRIPTOR VdevFindDebugPort(WDFCMRESLIST resources)
+{
+    PCM_PARTIAL_RESOURCE_DESCRIPTOR port;
+    if (WdfCmResourceListGetCount(resources) != 1) return NULL;
+    port = WdfCmResourceListGetDescriptor(resources, 0);
+    if (!port || port->Type != CmResourceTypePort ||
+        !(port->Flags & CM_RESOURCE_PORT_IO) ||
+        port->u.Port.Start.QuadPart != VDEV_QEMU_POST_PORT ||
+        port->u.Port.Length != 1) return NULL;
+    return port;
+}
+
+NTSTATUS VdevPrepareHardware(WDFDEVICE device, WDFCMRESLIST raw, WDFCMRESLIST translated)
+{
+    VDEV_CONTEXT *ctx = VdevGetContext(device);
+    PCM_PARTIAL_RESOURCE_DESCRIPTOR port;
+    ctx->DebugPort = NULL;
+    port = VdevFindDebugPort(translated);
+    if (VdevFindDebugPort(raw) && port)
+        ctx->DebugPort = (PUCHAR)(ULONG_PTR)port->u.Port.Start.LowPart;
+    /* 沒有分配時只停用 Debug80，保留 GTMP 與模擬讀寫功能。 */
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS VdevReleaseHardware(WDFDEVICE device, WDFCMRESLIST translated)
+{
+    UNREFERENCED_PARAMETER(translated);
+    VdevGetContext(device)->DebugPort = NULL;
+    return STATUS_SUCCESS;
+}
+
+static VOID VdevDebug80Ioctl(WDFDEVICE device, WDFREQUEST request,
+                             size_t out_len, size_t in_len)
+{
+    PUCHAR port = VdevGetContext(device)->DebugPort;
+    if (in_len != 0 || out_len != 0) {
+        WdfRequestComplete(request, STATUS_INVALID_PARAMETER);
+        return;
+    }
+    if (!port) {
+        WdfRequestComplete(request, STATUS_DEVICE_NOT_READY);
+        return;
+    }
+    /* 直接寫固定的 POST 測試碼；不呼叫 ASL，也不以埠讀回驗證。 */
+    WRITE_PORT_UCHAR(port, VDEV_QEMU_POST_MARKER);
+    WdfRequestComplete(request, STATUS_SUCCESS);
+}
+#endif
+
 NTSTATUS VdevAdd(WDFDRIVER driver, PWDFDEVICE_INIT init)
 {
     NTSTATUS status;
     WDFDEVICE device;
     WDF_IO_QUEUE_CONFIG queue;
     WDF_OBJECT_ATTRIBUTES attrs, deviceAttrs;
+#if defined(VDEV_QEMU_PORT80)
+    WDF_PNPPOWER_EVENT_CALLBACKS pnp;
+#endif
     UNREFERENCED_PARAMETER(driver);
 
+#if defined(VDEV_QEMU_PORT80)
+    WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnp);
+    pnp.EvtDevicePrepareHardware = VdevPrepareHardware;
+    pnp.EvtDeviceReleaseHardware = VdevReleaseHardware;
+    WdfDeviceInitSetPnpPowerEventCallbacks(init, &pnp);
+#endif
     /* 讓透過裝置命名空間開啟的請求也套用裝置安全描述元。 */
     WdfDeviceInitSetCharacteristics(init, FILE_DEVICE_SECURE_OPEN, TRUE);
     WdfDeviceInitSetDeviceType(init, 0x8001);
@@ -49,6 +119,10 @@ NTSTATUS VdevAdd(WDFDRIVER driver, PWDFDEVICE_INIT init)
 
     /* 順序處理請求以避免模擬值的讀寫交錯；在 PASSIVE_LEVEL 執行。 */
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queue, WdfIoQueueDispatchSequential);
+#if defined(VDEV_QEMU_PORT80)
+    /* 僅在 D0 分派寫入請求；資源釋放前 KMDF 會停止此佇列。 */
+    queue.PowerManaged = WdfTrue;
+#endif
     queue.EvtIoDeviceControl = VdevIoctl;
     WDF_OBJECT_ATTRIBUTES_INIT(&attrs);
     attrs.ExecutionLevel = WdfExecutionLevelPassive;
@@ -95,8 +169,9 @@ static VOID VdevSimIoctl(WDFDEVICE device, WDFREQUEST request, size_t out_len,
     WdfRequestCompleteWithInformation(request, status, transferred);
 }
 
-VOID VdevIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len,
-               size_t in_len, ULONG code)
+/* 專門處理固定的 ASL GTMP 呼叫、驗證回傳值並完成請求。 */
+static VOID VdeAcpiIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len,
+                        size_t in_len)
 {
     NTSTATUS status;
     PVOID destination;
@@ -107,15 +182,6 @@ VOID VdevIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len,
     ULONG_PTR returned = 0;
     uint32_t reading;
 
-    /* 模擬請求不走 ACPI；其餘只接受既定的讀取 IOCTL。 */
-    if (code == VDEV_IOCTL_SIM_READ || code == VDEV_IOCTL_SIM_WRITE) {
-        VdevSimIoctl(WdfIoQueueGetDevice(queue), request, out_len, in_len, code);
-        return;
-    }
-    if (code != VDEV_IOCTL_READ) {
-        WdfRequestComplete(request, STATUS_INVALID_DEVICE_REQUEST);
-        return;
-    }
     if (in_len != 0) {
         WdfRequestComplete(request, STATUS_INVALID_PARAMETER);
         return;
@@ -154,4 +220,27 @@ VOID VdevIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len,
         }
     }
     WdfRequestComplete(request, status);
+}
+
+/* 依 IOCTL 分派請求；各處理常式負責完成自己的請求。 */
+VOID VdevIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len,
+               size_t in_len, ULONG code)
+{
+    switch (code) {
+    case VDEV_IOCTL_READ:
+        VdeAcpiIoctl(queue, request, out_len, in_len);
+        return;
+#if defined(VDEV_QEMU_PORT80)
+    case VDEV_IOCTL_DEBUG80:
+        VdevDebug80Ioctl(WdfIoQueueGetDevice(queue), request, out_len, in_len);
+        return;
+#endif
+    case VDEV_IOCTL_SIM_READ:
+    case VDEV_IOCTL_SIM_WRITE:
+        VdevSimIoctl(WdfIoQueueGetDevice(queue), request, out_len, in_len, code);
+        return;
+    default:
+        WdfRequestComplete(request, STATUS_INVALID_DEVICE_REQUEST);
+        return;
+    }
 }

@@ -32,6 +32,10 @@
   <ItemDefinitionGroup>
     <Link><AdditionalDependencies>wdmsec.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
   </ItemDefinitionGroup>
+  <!-- 正常建置不包含 Port 80 路徑；僅 VM 專用建置明確啟用。 -->
+  <ItemDefinitionGroup Condition="'$(VdevQemuPort80)'=='true'">
+    <ClCompile><PreprocessorDefinitions>VDEV_QEMU_PORT80;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+  </ItemDefinitionGroup>
   <ItemGroup><ClCompile Include="vdev.c" /></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
