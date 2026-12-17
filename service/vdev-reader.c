@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <wchar.h>
 #include "../common/protocol.h"
+#include "../common/sim_register.h"
 
 static const GUID VdevInterface = VDEV_GUID_INIT;
 static SERVICE_STATUS_HANDLE g_status;
@@ -12,9 +13,10 @@ static HANDLE g_stop;
 
 /* Stage codes reported as SCM ServiceSpecificExitCode. */
 enum { S_OPEN = 10, S_QUERY = 11, S_VALUE = 12, S_UNKNOWN = 13,
-       S_INPUT = 14, S_OUTPUT = 15, S_STOP_EVENT = 16 };
+       S_INPUT = 14, S_OUTPUT = 15, S_STOP_EVENT = 16, S_SIM_READ = 17, S_SIM_RO_HANDLE = 18,
+       S_SIM_WRITE = 19, S_SIM_INVALID = 20, S_SIM_RESTORE = 21 };
 
-static HANDLE open_vdev(DWORD *error)
+static HANDLE open_vdev(DWORD desired, DWORD *error)
 {
     HDEVINFO set;
     SP_DEVICE_INTERFACE_DATA iface = {0};
@@ -58,7 +60,7 @@ static HANDLE open_vdev(DWORD *error)
         *error = GetLastError();
         goto done;
     }
-    handle = CreateFileW(detail->DevicePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    handle = CreateFileW(detail->DevicePath, desired, FILE_SHARE_READ | FILE_SHARE_WRITE,
                          NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     *error = handle == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
 done:
@@ -67,11 +69,52 @@ done:
     return handle;
 }
 
+static BOOL sim_read(HANDLE h, BYTE *value)
+{
+    DWORD n = 0;
+    return DeviceIoControl(h, VDEV_IOCTL_SIM_READ, NULL, 0, value, 1, &n, NULL) && n == 1;
+}
+
+static BOOL sim_write(HANDLE h, BYTE value)
+{
+    DWORD n = 0;
+    return DeviceIoControl(h, VDEV_IOCTL_SIM_WRITE, &value, 1, NULL, 0, &n, NULL) && n == 0;
+}
+
+static DWORD validate_simulated(HANDLE h)
+{
+    BYTE before = 0, now = 0, invalid = 0x10, malformed[2] = {0,0};
+    DWORD error = 0, count = 0, stage = 0;
+    HANDLE ro;
+    BYTE next;
+    if (!sim_read(h, &before) || (before & ~VDEV_SIM_MASK) != VDEV_SIM_RESET) return S_SIM_READ;
+    next = (BYTE)((before ^ 5U) & VDEV_SIM_MASK);
+
+    ro = open_vdev(GENERIC_READ, &error);
+    if (ro == INVALID_HANDLE_VALUE) return S_SIM_RO_HANDLE;
+    if (DeviceIoControl(ro, VDEV_IOCTL_SIM_WRITE, &next, 1, NULL, 0, &count, NULL) ||
+        GetLastError() != ERROR_ACCESS_DENIED) stage = S_SIM_RO_HANDLE;
+    CloseHandle(ro);
+
+    if (stage == 0 && (!sim_write(h, next) || !sim_read(h, &now) ||
+        now != (BYTE)(VDEV_SIM_RESET | next))) stage = S_SIM_WRITE;
+    if (stage == 0 &&
+        (DeviceIoControl(h, VDEV_IOCTL_SIM_WRITE, &invalid, 1, NULL, 0, &count, NULL) ||
+         GetLastError() != ERROR_INVALID_PARAMETER ||
+         DeviceIoControl(h, VDEV_IOCTL_SIM_WRITE, malformed, sizeof(malformed), NULL, 0, &count, NULL) ||
+         GetLastError() != ERROR_INVALID_PARAMETER ||
+         !sim_read(h, &now) || now != (BYTE)(VDEV_SIM_RESET | next))) stage = S_SIM_INVALID;
+
+    if (!sim_write(h, (BYTE)(before & VDEV_SIM_MASK)) ||
+        !sim_read(h, &now) || now != before) return S_SIM_RESTORE;
+    return stage;
+}
+
 static DWORD validate_authorized(void)
 {
     DWORD error = 0, count = 0, value = 0, stage = 0;
     BYTE extra = 0;
-    HANDLE h = open_vdev(&error);
+    HANDLE h = open_vdev(GENERIC_READ | FILE_WRITE_DATA, &error);
     if (h == INVALID_HANDLE_VALUE) return S_OPEN;
     if (!DeviceIoControl(h, VDEV_IOCTL_READ, NULL, 0, &value,
                          sizeof(value), &count, NULL)) stage = S_QUERY;
@@ -85,6 +128,7 @@ static DWORD validate_authorized(void)
     else if (DeviceIoControl(h, VDEV_IOCTL_READ, NULL, 0, &value,
                              1, &count, NULL) ||
              GetLastError() != ERROR_INSUFFICIENT_BUFFER) stage = S_OUTPUT;
+    if (stage == 0) stage = validate_simulated(h);
     CloseHandle(h);
     return stage;
 }
@@ -135,20 +179,28 @@ static VOID WINAPI service_main(DWORD argc, LPWSTR *argv)
 
 int wmain(int argc, wchar_t **argv)
 {
+    if (argc == 2 && wcscmp(argv[1], L"--protocol-version") == 0) {
+        puts("vdev-vm-sim-2");
+        return 0;
+    }
     if (argc == 2 && wcscmp(argv[1], L"--probe-denied") == 0) {
-        DWORD error;
-        HANDLE h = open_vdev(&error);
-        if (h != INVALID_HANDLE_VALUE) {
-            CloseHandle(h);
-            fputs("FAIL: process opened the VDEV interface\n", stderr);
-            return 2;
+        static const DWORD rights[] = {GENERIC_READ, FILE_WRITE_DATA,
+                                        GENERIC_READ | FILE_WRITE_DATA};
+        for (unsigned i = 0; i < sizeof(rights)/sizeof(rights[0]); ++i) {
+            DWORD error;
+            HANDLE h = open_vdev(rights[i], &error);
+            if (h != INVALID_HANDLE_VALUE) {
+                CloseHandle(h);
+                fprintf(stderr, "FAIL: process opened the VDEV interface (case %u)\n", i);
+                return 2;
+            }
+            if (error != ERROR_ACCESS_DENIED) {
+                fprintf(stderr, "INCONCLUSIVE: case %u failed with Win32 error %lu, not ACCESS_DENIED\n",
+                        i, (unsigned long)error);
+                return 3;
+            }
         }
-        if (error != ERROR_ACCESS_DENIED) {
-            fprintf(stderr, "INCONCLUSIVE: open failed with Win32 error %lu, not ACCESS_DENIED\n",
-                    (unsigned long)error);
-            return 3;
-        }
-        puts("PASS: VDEV direct open returned ACCESS_DENIED");
+        puts("PASS: VDEV direct read/write open returned ACCESS_DENIED");
         return 0;
     }
     if (argc != 1) return 64;
