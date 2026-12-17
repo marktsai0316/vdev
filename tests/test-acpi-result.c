@@ -1,4 +1,4 @@
-#include <assert.h>
+﻿#include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #include "../common/acpi_result.h"
@@ -6,12 +6,14 @@
 int main(void)
 {
     const uint32_t sig = UINT32_C(0x41424344);
+    /* 建立已知正確的 ACPI 整數回傳，再逐一檢查截短及欄位損毀。 */
     const unsigned char good[20] = {
         0x44,0x43,0x42,0x41, 20,0,0,0, 1,0,0,0, 0,0,4,0, 42,0,0,0
     };
     unsigned char bad[20];
     uint32_t value = 0;
     assert(vdev_parse_result(good,sizeof(good),sig,0,&value) && value == 42);
+    /* 解析應拒絕不完整資料，且不能覆蓋原有輸出值。 */
     for (size_t n=0; n<20; ++n) {
         value = 99;
         assert(!vdev_parse_result(good,n,sig,0,&value) && value == 99);

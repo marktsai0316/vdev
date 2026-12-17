@@ -1,4 +1,5 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
+# 檢查結果判定、INF 權限及腳本解析，不呼叫 Windows 裝置。
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'scripts/vm-test-result.ps1')
@@ -29,6 +30,7 @@ Assert-Equal (Get-VdevProbeOutcome 3) 'open-error-not-access-denied' 'device mis
 Assert-Equal (Get-VdevProbeOutcome 20) 'wrong-account-or-admin-token' 'wrong token'
 Assert-Equal (Get-VdevProbeOutcome 21) 'probe-could-not-start-or-returned-unexpected-result' 'bad probe'
 Assert-Equal (Get-VdevProbeOutcome 2147943785) 'task-did-not-complete-probe' 'batch logon denied'
+# 測試正式 INF 與多種不符合白名單的權限設定。
 $sid = 'S-1-5-80-4007385617-818084031-558241194-669154211-683232398'
 $inf = Get-Content (Join-Path $root 'driver/vdev.inf') -Raw
 Assert-Equal (Test-VdevInfAcl $inf $sid) $true 'released ACL'
@@ -41,6 +43,7 @@ Assert-Equal (Test-VdevInfAcl $inf.Replace('0x00000002;;;','GW;;;') $sid) $false
 Assert-Equal (Test-VdevInfAcl $inf.Replace('(A;;0x00000002;;;' + $sid + ')','') $sid) $false 'old read-only ACL'
 Assert-Equal (Test-VdevInfAcl $inf.Replace('0x00000002;;;' + $sid,'0x00000002;;;BU') $sid) $false 'write granted to another SID'
 Assert-Equal (Test-VdevInfAcl ($inf + "`n" + $inf) $sid) $false 'extra Security directives'
+# 解析所有 PowerShell 腳本，並單獨編譯內嵌 SCM 互通程式。
 $parsePaths = Get-ChildItem (Join-Path $root scripts) -Filter '*.ps1'
 foreach ($file in $parsePaths) {
     $tokens = $null; $errors = $null

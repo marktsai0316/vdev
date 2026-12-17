@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 在主機上執行 C 回歸測試，不載入 Windows 驅動程式。
 set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 out="${1:-$(mktemp -d)}"
@@ -9,6 +10,7 @@ ASAN_OPTIONS=detect_leaks=0 "$out/test-acpi-result"
 "${CC:-cc}" -std=c17 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined \
   -fno-omit-frame-pointer -fno-pie -no-pie "$root/tests/test-sim-register.c" -o "$out/test-sim-register"
 ASAN_OPTIONS=detect_leaks=0 "$out/test-sim-register"
+# 若有 ACPICA 工具，再編譯 SSDT 並檢查 GTMP 的固定回傳值。
 if command -v iasl >/dev/null && command -v acpiexec >/dev/null; then
   iasl -we -p "$out/vdev" "$root/firmware/vdev.asl"
   acpiexec -b 'evaluate \_SB.VDEV.GTMP' "$out/vdev.aml" >"$out/acpiexec.log" 2>&1
