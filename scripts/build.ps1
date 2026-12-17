@@ -5,7 +5,8 @@ param(
     [string]$OutDir,
     [switch]$EnableQemuPort80,
     [switch]$EnableQemuMsr,
-    [switch]$EnableQemuCpuid
+    [switch]$EnableQemuCpuid,
+    [switch]$EnableQemuMemSim
 )
 # 建置 SSDT、驅動套件和使用者模式服務；不安裝或簽章。
 $ErrorActionPreference = 'Stop'
@@ -55,6 +56,12 @@ if ($EnableQemuCpuid) {
     $defines += '/DVDEV_QEMU_CPUID'
     $driverCpuid = '/p:VdevQemuCpuid=true'
 }
+# 同步啟用驅動的 RAM 模擬與服務自測，不變更 AML。
+$driverMemSim = '/p:VdevQemuMemSim=false'
+if ($EnableQemuMemSim) {
+    $defines += '/DVDEV_QEMU_MEM_SIM'
+    $driverMemSim = '/p:VdevQemuMemSim=true'
+}
 $pkg = Join-Path $OutDir 'driver'
 $bin = Join-Path $OutDir 'service'
 $fw = Join-Path $OutDir 'firmware'
@@ -63,7 +70,7 @@ New-Item -ItemType Directory -Path $pkg,$bin,$fw,$obj | Out-Null
 # 分別產生 AML、SYS、CAT 和服務 EXE；各步驟失敗即停止。
 Invoke-Native $Iasl ($aslInput + @('-we','-p',(Join-Path $fw 'vdev'),(Join-Path $root 'firmware\vdev.asl')))
 Invoke-Native $msbuild @((Join-Path $root 'driver\vdev.vcxproj'),'/t:Build',
-    '/p:Configuration=Release','/p:Platform=x64',$driverPort80,$driverMsr,$driverCpuid,"/p:OutDir=$pkg","/p:IntDir=$obj")
+    '/p:Configuration=Release','/p:Platform=x64',$driverPort80,$driverMsr,$driverCpuid,$driverMemSim,"/p:OutDir=$pkg","/p:IntDir=$obj")
 if (-not (Test-Path -LiteralPath (Join-Path $pkg 'vdev.sys'))) { throw 'Missing vdev.sys.' }
 Copy-Item -LiteralPath $inf -Destination $pkg
 Invoke-Native $Inf2Cat @("/driver:$pkg",'/os:10_CO_X64,10_GE_X64','/uselocaltime')
