@@ -21,10 +21,28 @@ DefinitionBlock ("", "SSDT", 2, "VDEV  ", "VDEVTEST", 0x00000001)
                 Return (0x2A)
             }
 
-            /* 測試用 stub：保留三個參數，暫不解析或存取硬體。 */
+            /* VM Buffer 往返測試，不呼叫 OEM 方法或存取硬體。
+               Arg0=實例，Arg1=方法 ID，Arg2=測試 Buffer。 */
             Method (WMBB, 3, Serialized)
             {
-                Return (Zero)
+                If (LOr (LNotEqual (ObjectType (Arg0), One),
+                         LNotEqual (ObjectType (Arg1), One)))
+                {
+                    Return (Buffer (Zero) {})
+                }
+                If (LOr (LNotEqual (Arg0, Zero), LNotEqual (Arg1, One)))
+                {
+                    Return (Buffer (Zero) {})
+                }
+                If (LNotEqual (ObjectType (Arg2), 0x03))
+                {
+                    Return (Buffer (Zero) {})
+                }
+                If (LNotEqual (SizeOf (Arg2), 0x04))
+                {
+                    Return (Buffer (Zero) {})
+                }
+                Return (Arg2)
             }
         }
     }
