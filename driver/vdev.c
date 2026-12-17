@@ -1,14 +1,16 @@
-#include <ntddk.h>
+﻿#include <ntddk.h>
 #include <wdf.h>
 #include <acpiioct.h>
 #include "../common/protocol.h"
 #include "../common/acpi_result.h"
 #include "../common/sim_register.h"
 
+/* KMDF 進入點、PnP 裝置新增，以及 IOCTL 請求處理常式。 */
 DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD VdevAdd;
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL VdevIoctl;
 
+/* 每個裝置各自保存一個模擬暫存器；不會存取實體 I/O Port。 */
 typedef struct _VDEV_CONTEXT {
     UCHAR SimRegister;
 } VDEV_CONTEXT;
@@ -16,6 +18,7 @@ WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(VDEV_CONTEXT, VdevGetContext)
 
 static const GUID VdevInterface = VDEV_GUID_INIT;
 
+/* 在編譯時確認 WDK 的 ACPI 結構配置符合回傳資料解析器的預期。 */
 C_ASSERT(FIELD_OFFSET(ACPI_EVAL_OUTPUT_BUFFER, Argument) == 12);
 C_ASSERT(FIELD_OFFSET(ACPI_METHOD_ARGUMENT, Data) == 4);
 C_ASSERT(sizeof(ULONG) == sizeof(uint32_t));
@@ -36,6 +39,7 @@ NTSTATUS VdevAdd(WDFDRIVER driver, PWDFDEVICE_INIT init)
     WDF_OBJECT_ATTRIBUTES attrs, deviceAttrs;
     UNREFERENCED_PARAMETER(driver);
 
+    /* 讓透過裝置命名空間開啟的請求也套用裝置安全描述元。 */
     WdfDeviceInitSetCharacteristics(init, FILE_DEVICE_SECURE_OPEN, TRUE);
     WdfDeviceInitSetDeviceType(init, 0x8001);
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&deviceAttrs, VDEV_CONTEXT);
@@ -43,6 +47,7 @@ NTSTATUS VdevAdd(WDFDRIVER driver, PWDFDEVICE_INIT init)
     if (!NT_SUCCESS(status)) return status;
     VdevGetContext(device)->SimRegister = VDEV_SIM_RESET;
 
+    /* 順序處理請求以避免模擬值的讀寫交錯；在 PASSIVE_LEVEL 執行。 */
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queue, WdfIoQueueDispatchSequential);
     queue.EvtIoDeviceControl = VdevIoctl;
     WDF_OBJECT_ATTRIBUTES_INIT(&attrs);
@@ -61,6 +66,7 @@ static VOID VdevSimIoctl(WDFDEVICE device, WDFREQUEST request, size_t out_len,
     NTSTATUS status;
     ULONG_PTR transferred = 0;
 
+    /* 讀取不帶輸入，且輸出必須恰好為一個位元組。 */
     if (code == VDEV_IOCTL_SIM_READ) {
         if (in_len != 0) {
             WdfRequestComplete(request, STATUS_INVALID_PARAMETER);
@@ -77,6 +83,7 @@ static VOID VdevSimIoctl(WDFDEVICE device, WDFREQUEST request, size_t out_len,
             transferred = sizeof(UCHAR);
         }
     } else {
+        /* 寫入不回傳資料；輸入的高四位元須為 0，原值的高四位元不變。 */
         if (in_len != sizeof(UCHAR) || out_len != 0) {
             WdfRequestComplete(request, STATUS_INVALID_PARAMETER);
             return;
@@ -100,6 +107,7 @@ VOID VdevIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len,
     ULONG_PTR returned = 0;
     uint32_t reading;
 
+    /* 模擬請求不走 ACPI；其餘只接受既定的讀取 IOCTL。 */
     if (code == VDEV_IOCTL_SIM_READ || code == VDEV_IOCTL_SIM_WRITE) {
         VdevSimIoctl(WdfIoQueueGetDevice(queue), request, out_len, in_len, code);
         return;
@@ -122,6 +130,7 @@ VOID VdevIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len,
         return;
     }
 
+    /* 同步呼叫固定的 GTMP 方法，設定 3 秒逾時；不接受自訂方法名稱。 */
     input.Signature = ACPI_EVAL_INPUT_BUFFER_SIGNATURE;
     RtlCopyMemory(input.MethodName, "GTMP", 4);
     WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&in_desc, &input, sizeof(input));
@@ -132,6 +141,7 @@ VOID VdevIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len,
         WdfDeviceGetIoTarget(WdfIoQueueGetDevice(queue)), NULL, IOCTL_ACPI_EVAL_METHOD,
         &in_desc, &out_desc, &options, &returned);
     if (NT_SUCCESS(status)) {
+        /* 先確認回傳長度與 ACPI 整數格式，再把數值複製給呼叫端。 */
         if (returned > sizeof(reply) ||
             !vdev_parse_result((const unsigned char *)&reply, (size_t)returned,
                                ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE,
