@@ -1,0 +1,29 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "../common/acpi_result.h"
+
+int main(void)
+{
+    const uint32_t sig = UINT32_C(0x41424344);
+    const unsigned char good[20] = {
+        0x44,0x43,0x42,0x41, 20,0,0,0, 1,0,0,0, 0,0,4,0, 42,0,0,0
+    };
+    unsigned char bad[20];
+    uint32_t value = 0;
+    assert(vdev_parse_result(good,sizeof(good),sig,0,&value) && value == 42);
+    for (size_t n=0; n<20; ++n) {
+        value = 99;
+        assert(!vdev_parse_result(good,n,sig,0,&value) && value == 99);
+    }
+    for (size_t i=0; i<16; ++i) {
+        value = 99;
+        memcpy(bad,good,20);
+        bad[i] ^= 1;
+        assert(!vdev_parse_result(bad,20,sig,0,&value) && value == 99);
+    }
+    assert(!vdev_parse_result(NULL,20,sig,0,&value));
+    assert(!vdev_parse_result(good,20,sig,0,NULL));
+    puts("PASS: valid UINT32; rejects truncation, corrupt headers and null arguments");
+    return 0;
+}
