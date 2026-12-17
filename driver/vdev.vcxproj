@@ -42,6 +42,12 @@
   <ItemDefinitionGroup Condition="'$(VdevQemuCpuid)'=='true'">
     <ClCompile><PreprocessorDefinitions>VDEV_QEMU_CPUID;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(VdevQemuIoSim)'=='true'">
+    <ClCompile><PreprocessorDefinitions>VDEV_QEMU_IO_SIM;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(VdevQemuMemSim)'=='true'">
+    <ClCompile><PreprocessorDefinitions>VDEV_QEMU_MEM_SIM;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+  </ItemDefinitionGroup>
   <ItemGroup><ClCompile Include="vdev.c" /></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
