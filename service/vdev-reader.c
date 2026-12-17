@@ -21,7 +21,7 @@ static HANDLE g_stop;
 enum { S_OPEN = 10, S_QUERY = 11, S_VALUE = 12, S_UNKNOWN = 13,
        S_INPUT = 14, S_OUTPUT = 15, S_STOP_EVENT = 16, S_SIM_READ = 17, S_SIM_RO_HANDLE = 18,
        S_SIM_WRITE = 19, S_SIM_INVALID = 20, S_SIM_RESTORE = 21,
-       S_DEBUG80 = 22, S_MSR_TSC = 23, S_MSR_SIM = 24, S_CPUID = 25 };
+       S_DEBUG80 = 22, S_MSR_TSC = 23, S_MSR_SIM = 24, S_CPUID = 25, S_WMBB = 26 };
 
 /* 使用介面 GUID 查找唯一的現有裝置，再以呼叫端要求的權限開啟。 */
 static HANDLE open_vdev(DWORD desired, DWORD *error)
@@ -199,6 +199,24 @@ static DWORD validate_cpuid(HANDLE h)
 }
 #endif
 
+static DWORD validate_wmbb(HANDLE h)
+{
+    BYTE extra = 0;
+    DWORD count = 0, result = MAXDWORD;
+    /* 拒絕外部參數與太短的輸出，再核對固定 stub 回傳的整數。 */
+    if (DeviceIoControl(h, VDEV_IOCTL_WMBB_READ, &extra, sizeof(extra), &result,
+                        sizeof(result), &count, NULL) ||
+        GetLastError() != ERROR_INVALID_PARAMETER ||
+        DeviceIoControl(h, VDEV_IOCTL_WMBB_READ, NULL, 0, &result,
+                        sizeof(result) - 1, &count, NULL) ||
+        GetLastError() != ERROR_INSUFFICIENT_BUFFER ||
+        !DeviceIoControl(h, VDEV_IOCTL_WMBB_READ, NULL, 0, &result,
+                         sizeof(result), &count, NULL) ||
+        count != sizeof(result) || result != VDEV_WMBB_EXPECTED_VALUE)
+        return S_WMBB;
+    return 0;
+}
+
 static DWORD validate_authorized(void)
 {
     DWORD error = 0, count = 0, value = 0, stage = 0;
@@ -217,6 +235,7 @@ static DWORD validate_authorized(void)
     else if (DeviceIoControl(h, VDEV_IOCTL_READ, NULL, 0, &value,
                              1, &count, NULL) ||
              GetLastError() != ERROR_INSUFFICIENT_BUFFER) stage = S_OUTPUT;
+    if (stage == 0) stage = validate_wmbb(h);
     if (stage == 0) stage = validate_simulated(h);
 #if defined(VDEV_QEMU_CPUID)
     if (stage == 0) stage = validate_cpuid(h);
