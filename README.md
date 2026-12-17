@@ -186,3 +186,31 @@ CPUID 不限 Intel 廠牌；**只有固定 MSR 唯讀路徑**限制 Intel。
 依 [Microsoft CPUID 內建函式](https://learn.microsoft.com/zh-tw/cpp/intrinsics/cpuid-cpuidex?view=msvc-170)、
 [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
 與 [AMD CPUID 規格](https://www.amd.com/content/dam/amd/en/documents/archived-tech-docs/design-guides/25481.pdf) 實作。
+
+## 選用：VM I/O 埠與記憶體模擬
+
+兩項預設關閉，可從 Windows x64 WDK 建置環境各自啟用。
+使用下列 MSBuild 命令時可省略不需要的選項；建置與測試簽署仍依本文件前述 VM 流程。
+
+```powershell
+msbuild .\driver\vdev.vcxproj /t:Build /p:Configuration=Release /p:Platform=x64 /p:VdevQemuIoSim=true /p:VdevQemuMemSim=true
+```
+
+| 選項與 IOCTL | 輸入 | 輸出 |
+|---|---|---|
+| `VdevQemuIoSim`：`VDEV_IOCTL_IO_SIM_READ` | 2-byte 小端序埠索引 | 1-byte 模擬值 |
+| `VdevQemuIoSim`：`VDEV_IOCTL_IO_SIM_WRITE` | 2-byte 小端序埠索引 + 1-byte 值 | 無 |
+| `VdevQemuMemSim`：`VDEV_IOCTL_MEM_SIM_READ` | 4-byte 小端序 offset + 4-byte 小端序讀取長度 | 恰好指定長度，1–256 bytes |
+
+模擬埠 `0x0000–0xFFFF` 各自有一個 RAM 位元組，初值皆為零；同一裝置內，
+模擬 `0x80` 與真實 I/O 路徑完全獨立。模擬記憶體每裝置 4 KiB，
+內容只包含驅動初始化的測試資料，offset 從零起算；跨界或輸出長度不符就拒絕。
+沒有實體位址、任意 MMIO、記憶體寫入或任何存取控制變更。
+
+硬體 I/O 白名單只有原本的 QEMU Port 80 專用 IOCTL：已分配的 `0x80`、
+固定 1-byte 寫入 `0xD7`，無參數、無硬體讀回。僅啟用任一或兩項 RAM 模擬
+不會啟用硬體埠；硬體版仍需原先的獨立旗標及 PnP 資源。
+
+主機回歸：`bash tests/run-host-tests.sh`。這會檢查全部 65,536 個模擬埠、
+白名單、記憶體邊界與固定緩衝區長度。原有服務不呼叫新的模擬 IOCTL；
+Windows VM 整合測試仍需由獲授權的 VdevReader 呼叫端驗證，勿為了測試放寬 ACL。
