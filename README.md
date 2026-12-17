@@ -87,4 +87,50 @@ bash tests/run-host-tests.sh
 
 一鍵測試所用的排程行為：[Microsoft Task Scheduler S4U 登入類型](https://learn.microsoft.com/windows/win32/api/taskschd/ne-taskschd-task_logon_type)。
 
-此版僅用於 Windows VM。沒有存取實體 I/O port、MMIO 或其他硬體暫存器的程式路徑。
+此版僅用於 Windows VM。未啟用下節選項的一般建置，不含 Port 80 或其他硬體 I/O 寫入路徑。
+
+## 選用：QEMU Port 0x80 直接寫入測試
+
+**只用於可還原的 x86-64 QEMU Windows VM。** 一般建置不包含此 IOCTL 或埠寫入。
+選用版由 VdevReader 每次成功啟動自我測試時觸發一次，經既有裝置 ACL 及
+需要寫入權限的獨立 IOCTL，讓 KMDF 對已分配的 I/O `0x80` 寫入固定一個位元組
+`0xD7`。請求沒有參數，不經 ASL 方法。測試 SSDT 的 `_CRS` 只宣告資源；
+`GTMP` 仍是原本的唯讀路徑。沒有精確匹配的資源時不碰埠。
+
+1. 依前述 Windows x64 建置與簽署流程，這次在 `build.ps1` 命令另加
+   `-EnableQemuPort80`。同批輸出的 AML、已簽署驅動套件和服務 EXE 必須配對。
+   不要同時注入兩份 VDEV SSDT。只在 VM 快照中安裝，不刷實機。
+2. 使用具文字 trace log 後端的 QEMU PC 機型。先以
+   `qemu-system-x86_64 -trace help` 確認列出 `memory_region_ops_write`。
+   在既有正常開機的 VM 設定加下列參數（若已有 VDEV `-acpitable` 請替換），
+   為本輪使用新 trace 檔，不另加會搶占同一埠的 debugcon：
+   ```bash
+   -acpitable file=/absolute/path/to/lab/vdev.aml \
+   -trace enable=memory_region_ops_write -D /absolute/path/to/port80.trace
+   ```
+   QEMU 的 PC 機型已有 `ioport80` 區域；若機型沒有該區域、trace 格式不同、
+   或 Windows 沒分配該埠，不能判定通過。
+3. VM 開機待穩定後、執行服務測試前，在 QEMU 主機記下 trace 的位元組長度：
+   ```bash
+   trace=/absolute/path/to/port80.trace
+   offset=$(wc -c < "$trace")
+   ```
+   在 VM 的提升權限 PowerShell 執行（服務原先需為 Stopped）：
+   ```powershell
+   .\scripts\test-windows.ps1 -Phase Service -ReaderExe C:\VdevLab\service\vdev-reader.exe
+   ```
+   服務專屬代碼 22 代表 Port 80 驗證失敗；請以
+   `sc.exe query VdevReader` 查看，不要手動放寬 ACL 或強制使用未分配的埠。
+   回到主機，在 trace 落盤後執行：
+   ```bash
+   python3 tests/check-port80-trace.py "$trace" "$offset"
+   ```
+   只有 VM 的服務測試通過，且本輪 trace 恰好出現一次 `ioport80` 的 8-bit
+   `0xD7` 寫入，才算通過。其他活動或缺資料需另行排查，不用 I/O 埠讀回當證據。
+   也應照既有流程以標準使用者跑 Denied 測試，確認裝置 ACL 未放寬。
+   負向對照：只在可還原 VM，用原版 AML（不宣告 `_CRS`）替換測試 SSDT，
+   確認同一套選用版服務無法通過且 trace 沒出現測試碼。
+   建議縮短 trace 擷取區間，以免通用記憶體 trace 產生過大檔案。
+
+參考：[Microsoft KMDF 轉譯資源](https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/raw-and-translated-resources)、
+[QEMU PC 埠處理器](https://github.com/qemu/qemu/blob/master/hw/i386/pc.c)。
