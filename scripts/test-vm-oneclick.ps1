@@ -115,7 +115,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'sc.exe showsid VdevReader failed.' }
     $serviceSid = [regex]::Match(($shown -join ' '),'S-1-5-80-(?:[0-9]+-){4}[0-9]+').Value
     if (-not (Test-VdevInfAcl $installedInf $serviceSid)) {
-        throw 'The bound driver INF does not contain exactly the expected read-only VdevReader ACL.'
+        throw 'The bound driver INF does not contain exactly the expected VdevReader lab ACL.'
     }
     if ((Get-VdevSidType) -ne 1) {
         throw 'VdevReader ServiceSidType is not UNRESTRICTED (1). See README.'

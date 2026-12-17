@@ -27,6 +27,7 @@ function Test-VdevInfAcl {
     param([string]$InfText, [string]$ServiceSid)
     if ($ServiceSid -notmatch '^S-1-5-80-(?:[0-9]+-){4}[0-9]+$') { return $false }
     $pattern = '^\s*HKR\s*,\s*,\s*Security\s*,\s*0x0+\s*,\s*"D:P\(A;;GR;;;' +
+        [regex]::Escape($ServiceSid) + '\)\(A;;0x00000002;;;' +
         [regex]::Escape($ServiceSid) + '\)"\s*(?:;[^\r\n]*)?$'
     $all = [regex]::Matches($InfText, '(?im)^\s*HKR\s*,\s*,\s*Security\s*,')
     return ($all.Count -eq 1 -and [regex]::IsMatch($InfText, $pattern, 'IgnoreCase,Multiline'))

@@ -5,6 +5,11 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path -LiteralPath $ReaderExe).ProviderPath
+# Do not mistake the older GTMP-only service reaching Running for success.
+$protocol = & $exe --protocol-version
+if ($LASTEXITCODE -ne 0 -or (@($protocol) -join '') -cne 'vdev-vm-sim-2') {
+    throw 'ReaderExe is not the VDEV VM simulation build.'
+}
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -44,7 +49,7 @@ try {
         Start-Sleep -Milliseconds 250
     } while ([datetime]::UtcNow -lt $deadline)
     if ($s.State -ne 'Running') { throw 'VdevReader did not reach Running before the deadline.' }
-    Write-Host 'PASS: ACPI GTMP=42; unknown IOCTL, non-empty input and short output rejected.'
+    Write-Host 'PASS: GTMP=42; lab-byte read/write/restore; invalid requests and read-only handle writes rejected.'
 } finally {
     if ($started) {
         $svc = Get-Service -Name VdevReader
