@@ -10,6 +10,7 @@
 
 #define VDEV_MEM_SIM_BYTES 4096U
 #define VDEV_MEM_SIM_MAX_READ 256U
+#define VDEV_MEM_SIM_MAX_WRITE 256U
 #define VDEV_MEM_SIM_REQUEST_BYTES 8U
 
 static VDEV_MEM_INLINE uint32_t vdev_mem_get_le32(const uint8_t *p)
@@ -32,6 +33,23 @@ static VDEV_MEM_INLINE int vdev_mem_sim_read_range(const uint8_t *input, size_t 
         start >= VDEV_MEM_SIM_BYTES || size > VDEV_MEM_SIM_BYTES - start) return 0;
     *offset = start;
     *length = size;
+    return 1;
+}
+
+static VDEV_MEM_INLINE int vdev_mem_sim_write(uint8_t *ram, const uint8_t *input,
+                                              size_t in_len, size_t out_len)
+{
+    uint32_t start, size;
+    if (!ram || !input || out_len != 0 || in_len <= VDEV_MEM_SIM_REQUEST_BYTES ||
+        in_len > VDEV_MEM_SIM_REQUEST_BYTES + VDEV_MEM_SIM_MAX_WRITE) return 0;
+    start = vdev_mem_get_le32(input);
+    size = vdev_mem_get_le32(input + 4);
+    /* 全部檢查先完成，失敗時不會部分更新資料。 */
+    if (size == 0 || size > VDEV_MEM_SIM_MAX_WRITE ||
+        in_len - VDEV_MEM_SIM_REQUEST_BYTES != size ||
+        start >= VDEV_MEM_SIM_BYTES || size > VDEV_MEM_SIM_BYTES - start) return 0;
+    for (uint32_t i = 0; i < size; ++i)
+        ram[start + i] = input[VDEV_MEM_SIM_REQUEST_BYTES + i];
     return 1;
 }
 
