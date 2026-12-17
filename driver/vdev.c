@@ -43,7 +43,7 @@ EVT_WDF_DEVICE_RELEASE_HARDWARE VdevReleaseHardware;
 typedef struct _VDEV_CONTEXT {
     UCHAR SimRegister;
 #if defined(VDEV_QEMU_MEM_SIM)
-    PUCHAR SimReadMemory;
+    PUCHAR SimMemory;
 #endif
 #if defined(VDEV_QEMU_IO_SIM)
     PUCHAR SimIoPorts;
@@ -185,7 +185,7 @@ NTSTATUS VdevAdd(WDFDRIVER driver, PWDFDEVICE_INIT init)
                              VDEV_MEM_SIM_BYTES, &simMemObject, &simMemBuffer);
     if (!NT_SUCCESS(status)) return status;
     vdev_mem_sim_init(simMemBuffer);
-    VdevGetContext(device)->SimReadMemory = simMemBuffer;
+    VdevGetContext(device)->SimMemory = simMemBuffer;
 #endif
 #if defined(VDEV_QEMU_IO_SIM)
     /* 裝置生命週期管理 RAM；初始化後才對外註冊裝置介面。 */
@@ -439,6 +439,23 @@ static VOID VdevSimPortIoctl(WDFDEVICE device, WDFREQUEST request, size_t out_le
 #endif
 
 #if defined(VDEV_QEMU_MEM_SIM)
+static VOID VdevSimMemWriteIoctl(WDFDEVICE device, WDFREQUEST request,
+                                 size_t out_len, size_t in_len)
+{
+    NTSTATUS status;
+    PVOID input;
+    if (out_len != 0 || in_len <= VDEV_MEM_SIM_REQUEST_BYTES ||
+        in_len > VDEV_MEM_SIM_REQUEST_BYTES + VDEV_MEM_SIM_MAX_WRITE) {
+        WdfRequestComplete(request, STATUS_INVALID_PARAMETER);
+        return;
+    }
+    status = WdfRequestRetrieveInputBuffer(request, in_len, &input, NULL);
+    if (NT_SUCCESS(status) &&
+        !vdev_mem_sim_write(VdevGetContext(device)->SimMemory, input, in_len, out_len))
+        status = STATUS_INVALID_PARAMETER;
+    WdfRequestCompleteWithInformation(request, status, 0);
+}
+
 static VOID VdevSimMemReadIoctl(WDFDEVICE device, WDFREQUEST request,
                                 size_t out_len, size_t in_len)
 {
@@ -464,7 +481,7 @@ static VOID VdevSimMemReadIoctl(WDFDEVICE device, WDFREQUEST request,
         WdfRequestComplete(request, status);
         return;
     }
-    RtlCopyMemory(output, VdevGetContext(device)->SimReadMemory + offset, length);
+    RtlCopyMemory(output, VdevGetContext(device)->SimMemory + offset, length);
     WdfRequestCompleteWithInformation(request, STATUS_SUCCESS, length);
 }
 #endif
@@ -548,6 +565,9 @@ VOID VdevIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len,
         return;
 #endif
 #if defined(VDEV_QEMU_MEM_SIM)
+    case VDEV_IOCTL_MEM_SIM_WRITE:
+        VdevSimMemWriteIoctl(WdfIoQueueGetDevice(queue), request, out_len, in_len);
+        return;
     case VDEV_IOCTL_MEM_SIM_READ:
         VdevSimMemReadIoctl(WdfIoQueueGetDevice(queue), request, out_len, in_len);
         return;
