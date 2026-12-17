@@ -4,6 +4,21 @@
 #include "../common/protocol.h"
 #include "../common/acpi_result.h"
 #include "../common/sim_register.h"
+#if defined(VDEV_QEMU_MSR) || defined(VDEV_QEMU_CPUID)
+#include <intrin.h>
+#endif
+#if defined(VDEV_QEMU_CPUID)
+#if !defined(_M_AMD64)
+#error The CPUID lab build requires x64.
+#endif
+#include "../common/cpuid_result.h"
+#endif
+#if defined(VDEV_QEMU_MSR)
+#if !defined(_M_AMD64)
+#error The MSR lab build requires x64.
+#endif
+#include "../common/msr_policy.h"
+#endif
 
 /* KMDF 進入點、PnP 裝置新增，以及 IOCTL 請求處理常式。 */
 DRIVER_INITIALIZE DriverEntry;
@@ -20,6 +35,9 @@ EVT_WDF_DEVICE_RELEASE_HARDWARE VdevReleaseHardware;
 /* 每個裝置各自保存模擬暫存器；選用的 VM Port 80 路徑另行處理。 */
 typedef struct _VDEV_CONTEXT {
     UCHAR SimRegister;
+#if defined(VDEV_QEMU_MSR)
+    ULONGLONG SimMsr;
+#endif
 #if defined(VDEV_QEMU_PORT80)
     PUCHAR DebugPort;
 #endif
@@ -116,6 +134,9 @@ NTSTATUS VdevAdd(WDFDRIVER driver, PWDFDEVICE_INIT init)
     status = WdfDeviceCreate(&init, &deviceAttrs, &device);
     if (!NT_SUCCESS(status)) return status;
     VdevGetContext(device)->SimRegister = VDEV_SIM_RESET;
+#if defined(VDEV_QEMU_MSR)
+    VdevGetContext(device)->SimMsr = 0;
+#endif
 
     /* 順序處理請求以避免模擬值的讀寫交錯；在 PASSIVE_LEVEL 執行。 */
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queue, WdfIoQueueDispatchSequential);
@@ -222,6 +243,93 @@ static VOID VdeAcpiIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len,
     WdfRequestComplete(request, status);
 }
 
+#if defined(VDEV_QEMU_MSR)
+C_ASSERT(sizeof(ULONGLONG) == VDEV_MSR_BYTES);
+
+static NTSTATUS VdevReadFixedTsc(ULONGLONG *value)
+{
+    int cpu[4];
+    __cpuid(cpu, 0);
+    if (!vdev_tsc_vendor_ok((uint32_t)cpu[0], (uint32_t)cpu[1],
+                            (uint32_t)cpu[3], (uint32_t)cpu[2]))
+        return STATUS_NOT_SUPPORTED;
+    __cpuid(cpu, 1);
+    if (!vdev_tsc_features_ok((uint32_t)cpu[3])) return STATUS_NOT_SUPPORTED;
+
+    /* 只讀一個硬編碼的索引；若 VM 拒絕此指令，不提供替代數值。 */
+    __try {
+        *value = __readmsr(VDEV_MSR_TSC_INDEX);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return STATUS_NOT_SUPPORTED;
+    }
+    return STATUS_SUCCESS;
+}
+
+static VOID VdevMsrIoctl(WDFDEVICE device, WDFREQUEST request,
+                         size_t out_len, size_t in_len, ULONG code)
+{
+    VDEV_CONTEXT *ctx = VdevGetContext(device);
+    const int sim_write = code == VDEV_IOCTL_MSR_SIM_WRITE;
+    NTSTATUS status;
+    PVOID buffer;
+    ULONG_PTR transferred = 0;
+    ULONGLONG value;
+    if (!vdev_msr_lengths_ok(sim_write, in_len, out_len)) {
+        WdfRequestComplete(request, STATUS_INVALID_PARAMETER);
+        return;
+    }
+    if (sim_write) {
+        status = WdfRequestRetrieveInputBuffer(request, sizeof(value), &buffer, NULL);
+        /* 只改每個裝置的 RAM 模擬值；永遠不寫 CPU 暫存器。 */
+        if (NT_SUCCESS(status)) RtlCopyMemory(&ctx->SimMsr, buffer, sizeof(value));
+    } else {
+        status = WdfRequestRetrieveOutputBuffer(request, sizeof(value), &buffer, NULL);
+        if (NT_SUCCESS(status)) {
+            if (code == VDEV_IOCTL_MSR_TSC_READ) status = VdevReadFixedTsc(&value);
+            else value = ctx->SimMsr;
+            if (NT_SUCCESS(status)) {
+                RtlCopyMemory(buffer, &value, sizeof(value));
+                transferred = sizeof(value);
+            }
+        }
+    }
+    WdfRequestCompleteWithInformation(request, status, transferred);
+}
+#endif
+
+#if defined(VDEV_QEMU_CPUID)
+C_ASSERT(sizeof(VDEV_CPUID_RESULT) == VDEV_CPUID_RESULT_BYTES);
+
+static VOID VdevCpuidIoctl(WDFREQUEST request, size_t out_len, size_t in_len)
+{
+    int regs[4];
+    PVOID buffer;
+    NTSTATUS status;
+    VDEV_CPUID_RESULT result;
+
+    if (!vdev_cpuid_lengths_ok(in_len, out_len)) {
+        WdfRequestComplete(request, STATUS_INVALID_PARAMETER);
+        return;
+    }
+    status = WdfRequestRetrieveOutputBuffer(request, sizeof(result), &buffer, NULL);
+    if (!NT_SUCCESS(status)) {
+        WdfRequestComplete(request, status);
+        return;
+    }
+    /* 只查固定 leaf；先確認 leaf 1 存在，不支援時不回傳部分資料。 */
+    __cpuid(regs, 0);
+    if ((uint32_t)regs[0] < 1U) {
+        WdfRequestComplete(request, STATUS_NOT_SUPPORTED);
+        return;
+    }
+    RtlCopyMemory(result.Leaf0, regs, sizeof(result.Leaf0));
+    __cpuid(regs, 1);
+    RtlCopyMemory(result.Leaf1, regs, sizeof(result.Leaf1));
+    RtlCopyMemory(buffer, &result, sizeof(result));
+    WdfRequestCompleteWithInformation(request, STATUS_SUCCESS, sizeof(result));
+}
+#endif
+
 /* 依 IOCTL 分派請求；各處理常式負責完成自己的請求。 */
 VOID VdevIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len,
                size_t in_len, ULONG code)
@@ -233,6 +341,18 @@ VOID VdevIoctl(WDFQUEUE queue, WDFREQUEST request, size_t out_len,
 #if defined(VDEV_QEMU_PORT80)
     case VDEV_IOCTL_DEBUG80:
         VdevDebug80Ioctl(WdfIoQueueGetDevice(queue), request, out_len, in_len);
+        return;
+#endif
+#if defined(VDEV_QEMU_MSR)
+    case VDEV_IOCTL_MSR_TSC_READ:
+    case VDEV_IOCTL_MSR_SIM_READ:
+    case VDEV_IOCTL_MSR_SIM_WRITE:
+        VdevMsrIoctl(WdfIoQueueGetDevice(queue), request, out_len, in_len, code);
+        return;
+#endif
+#if defined(VDEV_QEMU_CPUID)
+    case VDEV_IOCTL_CPUID_READ:
+        VdevCpuidIoctl(request, out_len, in_len);
         return;
 #endif
     case VDEV_IOCTL_SIM_READ:

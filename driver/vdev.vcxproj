@@ -36,6 +36,12 @@
   <ItemDefinitionGroup Condition="'$(VdevQemuPort80)'=='true'">
     <ClCompile><PreprocessorDefinitions>VDEV_QEMU_PORT80;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(VdevQemuMsr)'=='true'">
+    <ClCompile><PreprocessorDefinitions>VDEV_QEMU_MSR;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(VdevQemuCpuid)'=='true'">
+    <ClCompile><PreprocessorDefinitions>VDEV_QEMU_CPUID;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+  </ItemDefinitionGroup>
   <ItemGroup><ClCompile Include="vdev.c" /></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
