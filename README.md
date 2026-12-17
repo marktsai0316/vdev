@@ -201,16 +201,20 @@ msbuild .\driver\vdev.vcxproj /t:Build /p:Configuration=Release /p:Platform=x64 
 | `VdevQemuIoSim`：`VDEV_IOCTL_IO_SIM_READ` | 2-byte 小端序埠索引 | 1-byte 模擬值 |
 | `VdevQemuIoSim`：`VDEV_IOCTL_IO_SIM_WRITE` | 2-byte 小端序埠索引 + 1-byte 值 | 無 |
 | `VdevQemuMemSim`：`VDEV_IOCTL_MEM_SIM_READ` | 4-byte 小端序 offset + 4-byte 小端序讀取長度 | 恰好指定長度，1–256 bytes |
+| `VdevQemuMemSim`：`VDEV_IOCTL_MEM_SIM_WRITE` | 4-byte 小端序 offset + 4-byte 小端序資料長度 + 1–256 bytes 資料 | 無，須具寫入權限 |
 
 模擬埠 `0x0000–0xFFFF` 各自有一個 RAM 位元組，初值皆為零；同一裝置內，
 模擬 `0x80` 與真實 I/O 路徑完全獨立。模擬記憶體每裝置 4 KiB，
 內容只包含驅動初始化的測試資料，offset 從零起算；跨界或輸出長度不符就拒絕。
-沒有實體位址、任意 MMIO、記憶體寫入或任何存取控制變更。
+沒有實體位址、任意 MMIO 或任何存取控制變更；寫入只改模擬區。
 
 硬體 I/O 白名單只有原本的 QEMU Port 80 專用 IOCTL：已分配的 `0x80`、
 固定 1-byte 寫入 `0xD7`，無參數、無硬體讀回。僅啟用任一或兩項 RAM 模擬
 不會啟用硬體埠；硬體版仍需原先的獨立旗標及 PnP 資源。
 
 主機回歸：`bash tests/run-host-tests.sh`。這會檢查全部 65,536 個模擬埠、
-白名單、記憶體邊界與固定緩衝區長度。原有服務不呼叫新的模擬 IOCTL；
-Windows VM 整合測試仍需由獲授權的 VdevReader 呼叫端驗證，勿為了測試放寬 ACL。
+白名單、記憶體邊界、寫入後讀回及拒絕後內容不變。
+在 Windows VM 用 `scripts/build.ps1 -EnableQemuMemSim` 加上既有工具路徑參數，
+一次建置驅動與服務自測，再執行 `scripts/test-windows.ps1 -Phase Service -ReaderExe <path>`。
+記憶體自測會檢查唯讀 handle 被拒、越界拒絕與資料還原，失敗回報服務代碼 27。
+I/O 埠模擬仍未加入服務自測。勿為了測試放寬 ACL。
